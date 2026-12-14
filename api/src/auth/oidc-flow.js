@@ -95,7 +95,7 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       client_id: config.clientId,
       response_type: 'code',
       redirect_uri: config.redirectUri,
-      scope: 'openid profile email',
+      scope: 'openid profile email urn:zitadel:iam:org:project:id:403128186629521410:aud',
       state,
       nonce,
       code_challenge: challenge,

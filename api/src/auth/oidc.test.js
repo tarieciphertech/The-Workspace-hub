@@ -4,7 +4,7 @@ import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
 import { createRequireIdentity, readOidcConfiguration } from './oidc.js';
 
 const issuer = 'https://auth.synexistech.co.zw';
-const audience = 'workspace-api-test-client';
+const audience = '403128186629521410';
 const jwksUrl = `${issuer}/oauth/v2/keys`;
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const jwk = { ...(await exportJWK(publicKey)), kid: 'test-rsa', alg: 'RS256', use: 'sig' };
@@ -50,6 +50,13 @@ async function invoke(token) {
 
 test('accepts a valid RS256 token and exposes only issuer plus subject', async () => {
   const result = await invoke(await makeToken());
+  assert.equal(result.response.code, 200);
+  assert.equal(result.nextCalled, true);
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123' });
+});
+
+test('accepts the configured project audience when it is one entry in the JWT aud array', async () => {
+  const result = await invoke(await makeToken({ tokenAudience: ['another-client', audience] }));
   assert.equal(result.response.code, 200);
   assert.equal(result.nextCalled, true);
   assert.deepEqual(result.req.identity, { issuer, subject: 'user-123' });

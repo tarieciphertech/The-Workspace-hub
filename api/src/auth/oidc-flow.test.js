@@ -115,6 +115,7 @@ test('authorization code flow uses discovery, state, nonce and S256 PKCE, then r
   assert.equal(authUrl.searchParams.get('client_id'), clientId);
   assert.equal(authUrl.searchParams.get('response_type'), 'code');
   assert.equal(authUrl.searchParams.get('redirect_uri'), apiCallback);
+  assert.equal(authUrl.searchParams.get('scope'), 'openid profile email urn:zitadel:iam:org:project:id:403128186629521410:aud');
   assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
   assert.match(authUrl.searchParams.get('code_challenge'), /^[A-Za-z0-9_-]{43}$/);
   const transaction = await store.get('transaction', transactionId);
