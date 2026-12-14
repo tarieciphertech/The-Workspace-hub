@@ -1,52 +1,40 @@
-# Oracle backend and OIDC implementation
+# Oracle backend and OIDC security
 
 ## Delivery boundary
 
-This implementation is developed on `feat/oracle-oidc-tenant-foundation`. It is not deployed and does not alter the production database.
+The foundation is being prepared in a local worktree based on `feat/oracle-oidc-tenant-foundation`. The existing PR remains a draft, and the frontend, production database, and running authentication path have not been changed.
 
 ## Authentication contract
 
-The API verifies bearer access tokens using the configured OIDC issuer and remote JWKS. Required server-only settings:
+The API validates bearer JWTs using ZITADEL's HTTPS JWKS endpoint. It requires:
 
-- `OIDC_ISSUER`: exact issuer URL from the identity provider
-- `OIDC_AUDIENCE`: API audience expected in access tokens
-- `OIDC_JWKS_URL`: provider's published JWKS endpoint
+- exact issuer: `https://auth.synexistech.co.zw`
+- the audience actually issued to the registered API client (still to be confirmed after client registration)
+- present `exp`, `iss`, `aud`, and non-empty `sub` claims
+- valid signature under a remote JWKS key and only RS256 or ES256
 
-The verifier accepts RS256 and ES256 signatures, checks issuer and audience, and requires a non-empty subject. It does not trust identity or tenant IDs supplied in request bodies or query strings.
+Expired, invalid-signature, wrong-issuer, wrong-audience, unsupported-algorithm, missing-claim, and missing-token cases return 401. The middleware stores only verified issuer and subject as the external identity key. Email and tenant values from the client do not establish identity or membership.
 
-The verified OIDC `sub` is an external identity key, not a local database user ID. The next database migration must map the pair (`issuer`, `subject`) to a local user record.
+## Authorization and tenant context
 
-## Authorization contract
+The additive `workspace_auth` schema maps (`issuer`, `subject`) to a local user, then to active organizations and roles. There is no just-in-time account creation. A valid OIDC user without an explicitly provisioned active membership is denied.
 
-Authentication and authorization are separate. After token verification, API services must:
+An organization ID in a path is a requested selector only. The database rechecks (`issuer`, `subject`, organization ID) inside a transaction before the API sets `app.user_id` and `app.organization_id` with transaction-local `set_config(..., true)`. The protected organization query runs on that same transaction and is filtered by RLS. The connection is committed/rolled back and released before reuse.
 
-1. Resolve the local user from the verified issuer and subject.
-2. Load active organization memberships and role grants from PostgreSQL.
-3. Require an explicit organization selection for tenant-scoped operations.
-4. Validate that the user is an active member of that organization.
-5. Begin a database transaction and set tenant/user context with transaction-local settings.
-6. Perform tenant-scoped queries inside that transaction only.
-7. Clear context automatically at transaction end; never rely on session-level settings with a pooled connection.
+The migration owner creates the identity tables; the `synexis_app` runtime role must not own them, be a superuser, or have `BYPASSRLS`. It receives no direct access to identity or membership tables, only execution of fixed `SECURITY DEFINER` lookup functions and RLS-filtered organization reads. Business tables still need their own additive RLS policies and must use the same transaction wrapper before any tenant data route is added.
 
-The API must never accept a tenant ID as proof of access. PostgreSQL policies must verify the transaction-local context against active membership. The runtime DB role must not own protected tables, have BYPASSRLS, or have privileges to disable row-level security.
+## Database migration boundary
 
-## Database migration plan
+`api/migrations/001_oidc_identity_tenant_foundation.sql` is not applied. Review and test it in a disposable PostgreSQL database using a separate schema-owner role. It is designed to stop if the runtime role is missing or privileged. Do not apply the Supabase migrations unchanged: they use `auth.users`, `auth.uid()`, Supabase roles, and policies. Preserve those files until a data-preserving replacement and rollback plan has been reviewed.
 
-The existing Supabase SQL files are reference material only. They contain `auth.users`, `auth.uid()`, Supabase roles, and RLS assumptions that cannot be applied unchanged to Oracle PostgreSQL.
+## Remaining integration gates
 
-The Oracle migration will be additive and reviewed before execution. It will establish local users, external OIDC identities, organizations, memberships, role/permission grants, and tenant-context functions before converting operational tables away from Supabase-specific foreign keys. Existing data must be backed up and mapped before any constraint is replaced.
+- Sign in to ZITADEL once, register the Workspace Hub OIDC client, and confirm its client ID, callback URL, and access-token audience.
+- Test a live signed access token against the deployed JWKS, then test expired, wrong-issuer, wrong-audience, invalid-signature, and unsupported-algorithm tokens.
+- Provision local users and active memberships explicitly; verify a valid identity without membership receives 403.
+- Add business API routes only after each query uses the authorized transaction context and RLS.
+- Test tenant A versus tenant B, pooled-connection reuse, role ownership/BYPASSRLS, and migration rollback.
+- Implement the frontend Authorization Code + PKCE replacement without a frontend secret. Remove Supabase authentication only after the whole path and data migration are implemented and tested.
+- Back up the current database and test migration/restore before production authentication changes.
 
-## Deployment gates
-
-Do not deploy until all of the following are verified:
-
-- Identity provider issuer, audience, and JWKS URL are confirmed from the actual Synexis OIDC application.
-- Invalid, expired, wrong-issuer, and wrong-audience tokens return 401.
-- A valid token without membership cannot read tenant data.
-- A member of tenant A cannot read or mutate tenant B.
-- Connection-pool reuse does not leak tenant context between requests.
-- Runtime role is non-owner and does not have BYPASSRLS.
-- Migrations have a tested backup and rollback/restore procedure.
-- Existing Oracle applications and containers remain healthy.
-
-No OIDC secrets, client secrets, or database passwords belong in Git or Vite variables.
+No OIDC client secret, database password, or signing key belongs in Git or a Vite variable. This worktree is not merged or deployed.

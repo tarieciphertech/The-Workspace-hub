@@ -24,3 +24,42 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Build production bundle
         run: npm run build
+      - name: Install API dependencies
+        run: npm ci --prefix api --no-audit --no-fund
+      - name: Test API authentication and tenant isolation
+        run: npm test --prefix api
+
+  api-postgres-migration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Create test runtime role and database
+        run: |
+          pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
+          test -n "$pg_container"
+          docker exec "$pg_container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c 'CREATE ROLE synexis_app NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE'
+          docker exec "$pg_container" createdb -U postgres synexis_workspace
+      - name: Apply additive identity migration in disposable PostgreSQL
+        run: |
+          pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
+          docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
+            -f - < api/migrations/001_oidc_identity_tenant_foundation.sql
+      - name: Verify issuer mapping, membership checks, and RLS isolation
+        run: |
+          pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
+          docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
+            -f - < api/migrations/001_oidc_identity_tenant_foundation.test.sql

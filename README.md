@@ -46,8 +46,8 @@ The latest governance stage adds:
 
 - React + Vite
 - React + Vite frontend
-- Planned Oracle-hosted API and PostgreSQL database, isolated for Synexis
-- Server-side authentication and organization-scoped authorization (to be implemented)
+- Isolated Node API and PostgreSQL identity/membership foundation (not yet deployed)
+- ZITADEL Authorization Code + PKCE and server-side session foundation (requires a public API origin and server-side client configuration)
 - GitHub Actions for build validation
 
 The frontend only uses the Supabase publishable/anon key. Never put a service-role key, database password or other secret in Vite variables or the browser bundle.
@@ -68,12 +68,14 @@ Oracle is the selected hosting and database platform; Supabase is no longer the 
 1. Keep the current Oracle host and its existing services intact; do not rebuild the host.
 2. Deploy Synexis as a separately named service with its own environment file, network rules, domain/HTTPS configuration and logs.
 3. Use a dedicated PostgreSQL database and database role for Synexis, separate from all other applications and credentials.
-4. Implement a server-side API and authentication/authorization before connecting real company records.
+4. Complete and test the server-side API and authentication/authorization before connecting real company records.
 5. Port the schema and policies from the existing migration files into reviewed PostgreSQL migrations suitable for the chosen authentication model. The Supabase-specific `auth.users`, RLS policies and RPC patterns must not be copied blindly.
 6. Configure encrypted/off-host backups and test a restore before production data is entered.
 7. Verify that existing services remain healthy and test with separate partner accounts before launch.
 
-The Oracle API is **not implemented or deployed yet**. Until the frontend is migrated from Supabase to the API, use Preview mode only.
+The API and OIDC authentication foundation exist on this feature branch but are **not production configured or deployed**. The selected API hostname is `api.workspace.synexistech.co.zw`; its DNS/TLS/proxy route, ZITADEL Web-client settings, and verified token audience still need verification. The workspace data path continues to use the existing Supabase integration; do not treat this login foundation as a completed data migration.
+
+See [`docs/ZITADEL_OIDC.md`](docs/ZITADEL_OIDC.md) for the callback architecture, exact post-logout URI, required environment variables, and deployment blockers.
 
 ## Legacy Supabase migration files
 
@@ -130,7 +132,9 @@ The repository currently focuses on the application foundation and build validat
 - [x] React + Vite foundation and responsive operations dashboard
 - [x] Preview mode with browser-local persistence for supported records
 - [x] Initial Supabase-oriented schema reference (legacy; not applied)
-- [ ] Oracle-backed API, authentication and authorization
+- [x] Isolated API OIDC token verification and browser login/session/logout foundation (not deployed)
+- [ ] Configure the public API origin and complete live ZITADEL flow verification
+- [ ] Migrate business data APIs and Supabase-specific RLS before replacing the active Supabase data path
 - [ ] Port and test organization-scoped database permissions
 - [x] Task, sales opportunity, project, QA defect and decision pages
 - [x] Finance page and migration file

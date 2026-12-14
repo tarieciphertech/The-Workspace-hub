@@ -6,6 +6,7 @@ import {
   Search, Settings2, ShieldCheck, Target, Users, X, Zap, ClipboardList, History
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { beginZitadelLogin, beginZitadelLogout, getZitadelSession, isZitadelConfigured } from './lib/zitadel'
 
 const NAV = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'WORKSPACE' },
@@ -51,6 +52,9 @@ export default function App() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
+  const [zitadelSession, setZitadelSession] = useState(null)
+  const [zitadelError, setZitadelError] = useState('')
+  const [zitadelBusy, setZitadelBusy] = useState(false)
   const [userProfile, setUserProfile] = useState(null)
   const [organization, setOrganization] = useState(null)
   const [active, setActive] = useState('overview')
@@ -72,16 +76,38 @@ export default function App() {
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
-    if (!isSupabaseConfigured) { setAuthLoading(false); return }
-    supabase.auth.getSession().then(({ data }) => { setSession(data.session); setAuthLoading(false) })
-    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession))
-    return () => data.subscription.unsubscribe()
+    let active = true
+    const restore = async () => {
+      const tasks = []
+      if (isSupabaseConfigured) {
+        tasks.push(supabase.auth.getSession().then(({ data }) => { if (active) setSession(data.session) }))
+      }
+      if (isZitadelConfigured) {
+        tasks.push(getZitadelSession().then((value) => { if (active) setZitadelSession(value?.authenticated ? value : null) }).catch(() => {
+          if (active) setZitadelError('ZITADEL session service is unavailable. Existing sign-in remains available.')
+        }))
+      }
+      await Promise.all(tasks)
+      if (active) setAuthLoading(false)
+    }
+    restore()
+    const subscription = isSupabaseConfigured ? supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession)).data.subscription : null
+    return () => { active = false; subscription?.unsubscribe() }
   }, [])
 
   useEffect(() => {
     if (!session?.user) { setUserProfile(null); setOrganization(null); return }
     loadWorkspace()
   }, [session?.user?.id])
+
+  useEffect(() => {
+    if (!zitadelSession?.expiresAt) return undefined
+    const delay = Math.max(0, new Date(zitadelSession.expiresAt).getTime() - Date.now())
+    const timer = window.setTimeout(() => {
+      getZitadelSession().then((value) => setZitadelSession(value?.authenticated ? value : null)).catch(() => setZitadelSession(null))
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [zitadelSession?.expiresAt])
 
   async function loadWorkspace() {
     setLoadError('')
@@ -126,6 +152,10 @@ export default function App() {
     setBusy(false)
   }
   async function signOut() { await supabase.auth.signOut(); setSession(null) }
+  async function signOutZitadel() {
+    setZitadelBusy(true); setZitadelError('')
+    try { await beginZitadelLogout() } catch { setZitadelError('Could not sign out from ZITADEL. Please retry.'); setZitadelBusy(false) }
+  }
   function openCreate(type) {
     setCreateType(type); setNotice(''); setLoadError('')
     setForm(type === 'task'
@@ -192,7 +222,7 @@ export default function App() {
   const filteredTasks = useMemo(() => tasks.filter(task => [task.title, task.department, task.priority, task.status, task.owner_name].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase())), [tasks, search])
 
   if (authLoading) return <div className="loading-screen"><div className="loader-mark"><Zap size={24}/></div><span>Preparing your workspace…</span></div>
-  if (isSupabaseConfigured && !session) return <div className="auth-page"><div className="auth-glow"/><form className="auth-card" onSubmit={signIn}><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Welcome back to Synexis.</h1><p className="muted">Sign in to continue to your company's operations hub.</p>{authError && <div className="inline-error">{authError}</div>}<label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required /></label><Button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16}/></Button><div className="auth-foot"><ShieldCheck size={15}/> Secure sign-in · Authorized partners and team only</div></form></div>
+  if ((isSupabaseConfigured && !session) || (isZitadelConfigured && !zitadelSession)) return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Welcome back to Synexis.</h1><p className="muted">Sign in to continue to your company's operations hub.</p>{authError && <div className="inline-error">{authError}</div>}{zitadelError && <div className="inline-error">{zitadelError}</div>}{isSupabaseConfigured && <form onSubmit={signIn}><label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required /></label><Button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16}/></Button></form>}{isZitadelConfigured && <><button type="button" className="button secondary zitadel-button" onClick={() => { try { beginZitadelLogin() } catch { setZitadelError('ZITADEL login is not configured correctly.') } }} disabled={zitadelBusy}>Continue with Synexis ID</button><div className="auth-foot"><ShieldCheck size={15}/> ZITADEL login · Secure server-side session</div></>}{zitadelSession && <div className="oidc-session-note">ZITADEL session restored. Workspace data still uses the existing Supabase integration until the API data migration is complete.<button type="button" onClick={signOutZitadel} disabled={zitadelBusy}>Sign out of ZITADEL</button></div>}</div></div>
 
   const demo = !isSupabaseConfigured
   const pageTitle = currentNav.label
@@ -201,7 +231,7 @@ export default function App() {
       <div className="brand"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><div><strong>SYNEXIS</strong><small>TECHNOLOGIES · WORKSPACE</small></div><button className="mobile-close" onClick={() => setMobileNav(false)}><X size={18}/></button></div>
       <div className="workspace-switch"><div className="org-avatar"><Building2 size={17}/></div><div><strong>{organization?.name || 'Synexis Technologies'}</strong><small>{demo ? 'Preview workspace' : 'Primary workspace'}</small></div><ChevronDown size={15}/></div>
       <div className="nav-scroll">{['WORKSPACE', 'DELIVERY', 'MANAGEMENT'].map(group => <div className="nav-group" key={group}><p>{group}</p>{NAV.filter(item => item.group === group).map(item => { const Icon = item.icon; return <button key={item.id} className={'nav-item ' + (active === item.id ? 'active' : '')} onClick={() => { setActive(item.id); setMobileNav(false); setSearch('') }}><Icon size={17}/><span>{item.label}</span>{item.id === 'tasks' && activeTasks.length > 0 && <small>{activeTasks.length}</small>}</button> })}</div>)}</div>
-      <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><ShieldCheck size={17}/></div><strong>One team. Clear ownership.</strong><p>Keep work, decisions and delivery visible to the partners.</p></div><button className="nav-item" onClick={() => setNotice('Synexis workspace settings will be enabled after company setup.')}><Settings2 size={17}/><span>Workspace settings</span></button><div className="user-card"><div className="avatar">{initials(userProfile?.full_name || 'Cipher')}</div><div className="user-meta"><strong>{userProfile?.full_name || 'Partner preview'}</strong><small>{titleCase(userProfile?.role || 'preview mode')}</small></div>{session ? <button className="icon-button" onClick={signOut} title="Sign out"><LogOut size={16}/></button> : <span className="demo-dot" title="Preview mode"/>}</div></div>
+      <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><ShieldCheck size={17}/></div><strong>One team. Clear ownership.</strong><p>Keep work, decisions and delivery visible to the partners.</p></div><button className="nav-item" onClick={() => setNotice('Synexis workspace settings will be enabled after company setup.')}><Settings2 size={17}/><span>Workspace settings</span></button><div className="user-card"><div className="avatar">{initials(userProfile?.full_name || 'Cipher')}</div><div className="user-meta"><strong>{userProfile?.full_name || 'Partner preview'}</strong><small>{titleCase(userProfile?.role || 'preview mode')}</small></div>{session ? <button className="icon-button" onClick={signOut} title="Sign out of Supabase"><LogOut size={16}/></button> : <span className="demo-dot" title="Preview mode"/>}{zitadelSession && <button className="icon-button" onClick={signOutZitadel} disabled={zitadelBusy} title="Sign out of Synexis ID"><LogOut size={16}/></button>}</div></div>
     </aside>
     {mobileNav && <button className="mobile-scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation"/>}
     <main className="main-area">

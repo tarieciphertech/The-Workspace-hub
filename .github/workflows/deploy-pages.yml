@@ -29,6 +29,8 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
       - name: Build site
+        env:
+          VITE_API_BASE_URL: https://api.workspace.synexistech.co.zw
         run: npm run build
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

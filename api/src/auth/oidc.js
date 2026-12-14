@@ -1,53 +1,100 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
-const required = ['OIDC_ISSUER', 'OIDC_AUDIENCE', 'OIDC_JWKS_URL'];
-const missing = required.filter((key) => !process.env[key]);
-if (missing.length) {
-  throw new Error(`OIDC configuration is incomplete: ${missing.join(', ')}`);
+export const ALLOWED_SIGNING_ALGORITHMS = Object.freeze(['RS256', 'ES256']);
+
+function requireHttpsUrl(value, name) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${name} must be an absolute HTTPS URL`);
+  }
+
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+    throw new Error(`${name} must be an absolute HTTPS URL without credentials or a fragment`);
+  }
+
+  return url;
+}
+export function readOidcConfiguration(environment = process.env) {
+  const issuer = environment.OIDC_ISSUER;
+  const audience = environment.OIDC_AUDIENCE;
+  const jwksUrl = environment.OIDC_JWKS_URL;
+
+  if (!issuer || !audience || !jwksUrl) {
+    throw new Error('OIDC_ISSUER, OIDC_AUDIENCE and OIDC_JWKS_URL are required');
+  }
+
+  const issuerUrl = requireHttpsUrl(issuer, 'OIDC_ISSUER');
+  const keySetUrl = requireHttpsUrl(jwksUrl, 'OIDC_JWKS_URL');
+
+  if (issuerUrl.search || keySetUrl.search) {
+    throw new Error('OIDC_ISSUER and OIDC_JWKS_URL must not contain query strings');
+  }
+
+  if (!audience.trim() || /\s/.test(audience)) {
+    throw new Error('OIDC_AUDIENCE must be a non-empty value without whitespace');
+  }
+
+  return Object.freeze({ issuer, audience, jwksUrl: keySetUrl.href });
 }
 
-const issuer = process.env.OIDC_ISSUER;
-const audience = process.env.OIDC_AUDIENCE;
-const jwksUrl = new URL(process.env.OIDC_JWKS_URL);
-const jwks = createRemoteJWKSet(jwksUrl, {
-  timeoutDuration: 5000,
-  cooldownDuration: 30000,
-  cacheMaxAge: 600000
-});
-
-/**
- * Verify an access token against the configured OIDC issuer and JWKS.
- * This middleware authenticates identity only; tenant authorization must
- * happen separately after loading active memberships from PostgreSQL.
- */
-export async function requireIdentity(req, res, next) {
-  const authorization = req.headers.authorization || '';
-  const match = authorization.match(/^Bearer\s+(.+)$/i);
-
-  if (!match) {
-    return res.status(401).json({ error: 'unauthorized' });
+export function createRequireIdentity(configuration, options = {}) {
+  const { issuer, audience, jwksUrl } = configuration;
+  if (!issuer || !audience) {
+    throw new Error('OIDC issuer and audience are required');
   }
 
-  try {
-    const { payload } = await jwtVerify(match[1], jwks, {
-      issuer,
-      audience,
-      algorithms: ['RS256', 'ES256']
-    });
+  const issuerUrl = requireHttpsUrl(issuer, 'OIDC_ISSUER');
+  const keySetUrl = requireHttpsUrl(jwksUrl, 'OIDC_JWKS_URL');
+  if (issuerUrl.search || keySetUrl.search) {
+    throw new Error('OIDC_ISSUER and OIDC_JWKS_URL must not contain query strings');
+  }
+  const keySet = options.keySet || createRemoteJWKSet(keySetUrl, {
+    timeoutDuration: 5000,
+    cooldownDuration: 30000,
+    cacheMaxAge: 600000
+  });
 
-    if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
-      return res.status(401).json({ error: 'invalid_identity' });
+  return async function requireIdentity(req, res, next) {
+    const authorization = req.headers.authorization || '';
+    const match = authorization.match(/^Bearer\s+([^\s]+)$/i);
+
+    if (!match) {
+      if (typeof options.resolveSession === 'function') {
+        try {
+          const sessionIdentity = await options.resolveSession(req);
+          if (sessionIdentity && sessionIdentity.issuer === issuer && typeof sessionIdentity.subject === 'string' && sessionIdentity.subject.length > 0) {
+            req.identity = Object.freeze({ issuer, subject: sessionIdentity.subject });
+            return next();
+          }
+        } catch {
+          return res.status(401).json({ error: 'invalid_session' });
+        }
+      }
+      return res.status(401).json({ error: 'unauthorized' });
     }
 
-    req.identity = Object.freeze({
-      subject: payload.sub,
-      issuer,
-      email: typeof payload.email === 'string' ? payload.email : null,
-      name: typeof payload.name === 'string' ? payload.name : null
-    });
+    try {
+      const { payload } = await jwtVerify(match[1], keySet, {
+        issuer,
+        audience,
+        algorithms: ALLOWED_SIGNING_ALGORITHMS,
+        requiredClaims: ['iss', 'aud', 'exp', 'sub']
+      });
 
-    return next();
-  } catch {
-    return res.status(401).json({ error: 'invalid_token' });
-  }
+      if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= Date.now() / 1000) {
+        return res.status(401).json({ error: 'invalid_token' });
+      }
+
+      if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
+        return res.status(401).json({ error: 'invalid_identity' });
+      }
+
+      req.identity = Object.freeze({ issuer, subject: payload.sub });
+      return next();
+    } catch {
+      return res.status(401).json({ error: 'invalid_token' });
+    }
+  };
 }
