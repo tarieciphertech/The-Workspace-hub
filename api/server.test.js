@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { createApp } from './server.js';
 
 const identity = { issuer: 'https://auth.synexistech.co.zw', subject: 'verified-subject' };
@@ -48,8 +49,67 @@ test('API root is an intentional JSON endpoint and does not redirect into the fr
   assert.equal(response.headers.get('content-type')?.includes('application/json'), true);
   assert.deepEqual((await response.json()).endpoints, [
     '/health', '/health/ready', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout',
-    '/v1/me', '/v1/organizations/:organizationId'
+    '/v1/me', '/v1/organizations/:organizationId', '/v1/organizations/:organizationId/members',
+    '/v1/organizations/:organizationId/invitations', '/v1/invitations/accept', '/v1/organizations/:organizationId/audit'
   ]);
+});
+
+test('member administration delegates authorization and identity resolution to the database function', async (t) => {
+  const calls = [];
+  const pool = { async query(sql, args) {
+    calls.push({ sql, args });
+    return { rows: [{ issuer: identity.issuer, subject: 'verified-subject', role: 'organization_admin', status: 'active' }] };
+  } };
+  const baseUrl = await startApp(t, pool);
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/members`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  assert.equal(response.status, 200);
+  assert.match(calls[0].sql, /workspace_auth\.admin_list_members/);
+  assert.deepEqual(calls[0].args, [identity.issuer, identity.subject, organizationId]);
+  assert.equal((await response.json()).members[0].role, 'organization_admin');
+});
+
+test('member role changes are denied when database authorization rejects the actor', async (t) => {
+  const pool = { async query() { const error = new Error('denied'); error.code = '42501'; throw error; } };
+  const baseUrl = await startApp(t, pool);
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/members/target-subject`, {
+    method: 'PATCH', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'organization_admin' })
+  });
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: 'organization_admin_required' });
+});
+
+test('invitation creation stores only a token hash and returns a one-time no-store token', async (t) => {
+  let args;
+  const pool = { async query(_sql, values) { args = values; return { rows: [{ id: '55555555-5555-4555-8555-555555555555', expires_at: '2030-01-01T00:00:00.000Z' }] }; } };
+  const baseUrl = await startApp(t, pool);
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
+    method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'Invitee@Example.test', role: 'member' })
+  });
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const body = await response.json();
+  assert.equal(body.invitation.id, '55555555-5555-4555-8555-555555555555');
+  assert.match(body.inviteToken, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(args[5], body.inviteToken);
+  assert.equal(args[3], 'invitee@example.test');
+  assert.equal(args[5], createHash('sha256').update(body.inviteToken).digest('hex'));
+});
+
+test('invitation acceptance requires server-verified email and never trusts request identity fields', async (t) => {
+  let queried = false;
+  const pool = { async query() { queried = true; return { rows: [] }; } };
+  const baseUrl = await startApp(t, pool);
+  const response = await fetch(`${baseUrl}/v1/invitations/accept`, {
+    method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ token: 'x'.repeat(43), email: 'victim@example.test', subject: 'attacker-subject' })
+  });
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: 'verified_email_required' });
+  assert.equal(queried, false);
 });
 
 test('requires a bearer identity for workspace routes', async (t) => {
@@ -157,6 +217,7 @@ test('reads organization data only after membership check and RLS context setup'
     async query(sql, args = []) {
       statements.push({ sql, args });
       if (sql.startsWith('SELECT * FROM workspace_auth.authorize_membership')) return { rows: [membership] };
+      if (sql.includes('has_current_permission')) return { rows: [{ allowed: true }] };
       if (sql.startsWith('SELECT id, slug, display_name')) {
         return { rows: [{ id: organizationId, slug: 'synexis', display_name: 'Synexis' }] };
       }

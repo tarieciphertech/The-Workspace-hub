@@ -24,10 +24,11 @@ async function makeToken(options = {}) {
     subject = 'user-123',
     expiresAt = Math.floor(Date.now() / 1000) + 300,
     includeSubject = true,
-    includeExpiry = true
+    includeExpiry = true,
+    claims = {}
   } = options;
 
-  let token = new SignJWT({}).setProtectedHeader({ alg, kid, typ: 'JWT' });
+  let token = new SignJWT(claims).setProtectedHeader({ alg, kid, typ: 'JWT' });
   if (includeSubject) token = token.setSubject(subject);
   if (tokenIssuer) token = token.setIssuer(tokenIssuer);
   if (tokenAudience) token = token.setAudience(tokenAudience);
@@ -48,18 +49,23 @@ async function invoke(token) {
   return { req, response, nextCalled };
 }
 
-test('accepts a valid RS256 token and exposes only issuer plus subject', async () => {
+test('accepts a valid RS256 token and does not treat unverified email claims as verified', async () => {
   const result = await invoke(await makeToken());
   assert.equal(result.response.code, 200);
   assert.equal(result.nextCalled, true);
-  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123' });
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', email: null, emailVerified: false });
+});
+
+test('exposes an email for invitation checks only when the signed token marks it verified', async () => {
+  const result = await invoke(await makeToken({ claims: { email: 'Owner@Example.test', email_verified: true } }));
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', email: 'owner@example.test', emailVerified: true });
 });
 
 test('accepts the configured project audience when it is one entry in the JWT aud array', async () => {
   const result = await invoke(await makeToken({ tokenAudience: ['another-client', audience] }));
   assert.equal(result.response.code, 200);
   assert.equal(result.nextCalled, true);
-  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123' });
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', email: null, emailVerified: false });
 });
 
 test('accepts an ES256 token from the configured signing algorithm allowlist', async () => {
@@ -105,7 +111,7 @@ test('accepts an opaque BFF session only through the server session resolver and
     async resolveSession(req) {
       assert.equal(req.headers['x-user-id'], 'attacker-controlled-user');
       assert.equal(req.headers['x-organization-id'], 'attacker-controlled-tenant');
-      return { issuer, subject: 'session-resolved-subject' };
+      return { issuer, subject: 'session-resolved-subject', email: 'admin@example.test', emailVerified: true };
     }
   });
   const req = { headers: { cookie: '__Host-workspace-session=opaque', 'x-user-id': 'attacker-controlled-user', 'x-organization-id': 'attacker-controlled-tenant' } };
@@ -113,7 +119,7 @@ test('accepts an opaque BFF session only through the server session resolver and
   let nextCalled = false;
   await bffVerifier(req, res, () => { nextCalled = true; });
   assert.equal(nextCalled, true);
-  assert.deepEqual(req.identity, { issuer, subject: 'session-resolved-subject' });
+  assert.deepEqual(req.identity, { issuer, subject: 'session-resolved-subject', email: 'admin@example.test', emailVerified: true });
 });
 
 test('rejects an unavailable or invalid server-side session', async () => {
