@@ -99,8 +99,14 @@ export function createWorkspaceApi(base, fetchImpl = fetch) {
     async listNotifications(organizationId) {
       return request(`/v1/organizations/${encodeURIComponent(organizationId)}/notifications`);
     },
+    async updateNotification(organizationId, notificationId, read = true) {
+      return request(`/v1/organizations/${encodeURIComponent(organizationId)}/notifications/${encodeURIComponent(notificationId)}`, { method: 'PATCH', body: JSON.stringify({ read }) });
+    },
     async setNotificationPreferences(organizationId, preferences) {
       return request(`/v1/organizations/${encodeURIComponent(organizationId)}/notification-preferences`, { method: 'PUT', body: JSON.stringify(preferences) });
+    },
+    async getNotificationPreferences(organizationId) {
+      return request(`/v1/organizations/${encodeURIComponent(organizationId)}/notification-preferences`);
     },
     async listApprovals(organizationId, { mine = false } = {}) {
       return request(`/v1/organizations/${encodeURIComponent(organizationId)}/approvals${mine ? '?mine=true' : ''}`);
@@ -134,6 +140,9 @@ export function createWorkspaceApi(base, fetchImpl = fetch) {
     },
     async revokeInvitation(organizationId, invitationId) {
       return request(`/v1/organizations/${encodeURIComponent(organizationId)}/invitations/${encodeURIComponent(invitationId)}`, { method: 'DELETE' });
+    },
+    async acceptInvitation(token) {
+      return request('/v1/invitations/accept', { method: 'POST', body: JSON.stringify({ token }) });
     }
   });
 }

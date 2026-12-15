@@ -22,10 +22,10 @@ API writes verify the OIDC identity and organization membership, set transaction
 
 ## Email
 
-Invitation creation fails closed when email is not configured. Configure server-only `RESEND_API_KEY` and `EMAIL_FROM`; the frontend receives no invitation code. The adapter redacts provider response bodies and delivery is retried up to three times synchronously. A failed delivery is recorded and its invitation is revoked. Durable queued delivery/retry, notifications by email, provider webhooks, and delivery-status reconciliation are not implemented in this milestone.
+Invitation creation fails closed when email is not configured. Configure server-only `RESEND_API_KEY` and `EMAIL_FROM`; the frontend receives no invitation code. Recipients sign in, then enter the emailed one-time code on the access-pending page. The code is not placed in a URL. The adapter redacts provider response bodies and delivery is retried up to three times synchronously. A failed delivery is recorded and its invitation is revoked. Durable queued delivery/retry, notification reminder emails, provider webhooks, and delivery-status reconciliation are not implemented in this milestone.
 
 ## Frontend and remaining gaps
 
 ZITADEL mode now reads dashboard metrics, decisions, approvals, members, invitations, and audit records through the API. Task comments and organization administration use authenticated API calls. Existing Supabase dependencies, migrations, and fallback workflows remain in place pending a separate migration verification.
 
-The Workspace Hub invitation acceptance screen/deep-link flow, notification center/preferences UI, finance categories/report UI, comprehensive project/task/opportunity activity panels, and frontend end-to-end tests remain unfinished. The live ZITADEL/OIDC production path, Oracle backup/restore, review, deployment, and production schema migration have not been performed.
+The notification and preference UI, finance category/report UI, invitation code acceptance UI, and organization administration screens are connected to the API in this milestone. Comprehensive project/task/opportunity activity panels and frontend end-to-end tests remain unfinished. Email reminders are not sent; notifications currently cover scheduled in-app task, project, and opportunity reminders. The live ZITADEL/OIDC production path, Oracle backup/restore, review, deployment, and production schema migration have not been performed.

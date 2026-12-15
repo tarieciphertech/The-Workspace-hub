@@ -685,10 +685,9 @@ export function createApp({ pool, requireIdentity, oidcFlow = null, emailer = nu
         [req.identity.issuer, req.identity.subject, organizationId, email.trim().toLowerCase(), role, tokenHash]
       );
       let delivery = 'failed'; let messageId = null; let errorCode = null;
-      const inviteUrl = `${oidcFlow?.config?.appOrigin || process.env.APP_ORIGIN || ''}/?invite=${encodeURIComponent(inviteToken)}`;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          const sent = await emailer.send({ to: email.trim().toLowerCase(), subject: 'Workspace Hub invitation', text: `You have been invited to Synexis Workspace Hub. Sign in at ${oidcFlow?.config?.appOrigin || process.env.APP_ORIGIN || 'the Workspace Hub'} and enter this one-time invitation code: ${inviteToken}\n\nInvitation link: ${inviteUrl}` });
+          const sent = await emailer.send({ to: email.trim().toLowerCase(), subject: 'Workspace Hub invitation', text: `You have been invited to Synexis Workspace Hub. Sign in at ${oidcFlow?.config?.appOrigin || process.env.APP_ORIGIN || 'the Workspace Hub'}, then enter this one-time invitation code: ${inviteToken}` });
           delivery = 'sent'; messageId = sent.messageId; errorCode = null; break;
         } catch (error) { errorCode = typeof error?.code === 'string' ? error.code.slice(0,80) : 'email_delivery_failed'; }
       }
