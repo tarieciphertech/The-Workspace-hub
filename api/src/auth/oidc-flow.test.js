@@ -154,7 +154,7 @@ test('authorization code flow uses discovery, state, nonce and S256 PKCE, then r
     headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` },
     get(name) { return { Origin: appOrigin, 'X-Workspace-Request': '1' }[name]; }
   });
-  assert.deepEqual(cookieIdentity, { issuer, subject: 'oidc-user-42', email: 'test.user@example.com', emailVerified: true });
+  assert.deepEqual(cookieIdentity, { issuer, subject: 'oidc-user-42', displayName: 'Test User', email: 'test.user@example.com', emailVerified: true });
   const crossOriginIdentity = await flow.resolveCookieIdentity({
     headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` },
     get(name) { return { Origin: 'https://attacker.example', 'X-Workspace-Request': '1' }[name]; }

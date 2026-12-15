@@ -68,6 +68,7 @@ export function createRequireIdentity(configuration, options = {}) {
             req.identity = Object.freeze({
               issuer,
               subject: sessionIdentity.subject,
+              displayName: typeof sessionIdentity.displayName === 'string' ? sessionIdentity.displayName : null,
               email: sessionIdentity.emailVerified === true && typeof sessionIdentity.email === 'string' ? sessionIdentity.email : null,
               emailVerified: sessionIdentity.emailVerified === true
             });
@@ -99,6 +100,7 @@ export function createRequireIdentity(configuration, options = {}) {
       req.identity = Object.freeze({
         issuer,
         subject: payload.sub,
+        displayName: typeof payload.name === 'string' ? payload.name : null,
         email: payload.email_verified === true && typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : null,
         emailVerified: payload.email_verified === true
       });

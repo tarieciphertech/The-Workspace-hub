@@ -39,10 +39,16 @@ INSERT INTO workspace_auth.role_definitions (role_key, display_name, permissions
   ]),
   ('manager', 'Manager', ARRAY[
     'organization.read', 'projects.read', 'projects.manage',
-    'tasks.read', 'tasks.manage', 'opportunities.read', 'opportunities.manage'
+    'tasks.read', 'tasks.manage', 'opportunities.read', 'opportunities.manage', 'members.read'
+  ]),
+  ('finance_manager', 'Finance Manager', ARRAY[
+    'organization.read', 'finance.read', 'finance.manage'
+  ]),
+  ('finance_viewer', 'Finance Viewer', ARRAY[
+    'organization.read', 'finance.read'
   ]),
   ('member', 'Member', ARRAY[
-    'organization.read', 'projects.read', 'tasks.read', 'opportunities.read'
+    'organization.read', 'projects.read', 'tasks.read', 'opportunities.read', 'members.read'
   ])
 ON CONFLICT (role_key) DO UPDATE SET
   display_name = EXCLUDED.display_name,
@@ -171,7 +177,7 @@ BEGIN
   IF p_target_issuer <> p_actor_issuer THEN
     RAISE EXCEPTION 'cross-issuer membership changes are not allowed' USING ERRCODE = '42501';
   END IF;
-  IF (p_role IS NOT NULL AND p_role NOT IN ('organization_admin', 'manager', 'member'))
+  IF (p_role IS NOT NULL AND NOT EXISTS (SELECT 1 FROM workspace_auth.role_definitions r WHERE r.role_key = p_role))
      OR (p_status IS NOT NULL AND p_status NOT IN ('active', 'suspended'))
      OR (p_role IS NULL AND p_status IS NULL) THEN
     RAISE EXCEPTION 'invalid membership role or status' USING ERRCODE = '22023';
@@ -216,7 +222,7 @@ BEGIN
     RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
   END IF;
   IF p_email IS NULL OR length(trim(p_email)) > 254 OR p_email !~* '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$'
-     OR p_role IS NULL OR p_role NOT IN ('organization_admin', 'manager', 'member')
+     OR p_role IS NULL OR NOT EXISTS (SELECT 1 FROM workspace_auth.role_definitions r WHERE r.role_key = p_role)
      OR p_token_hash IS NULL OR p_token_hash !~ '^[a-f0-9]{64}$' THEN
     RAISE EXCEPTION 'invalid invitation' USING ERRCODE = '22023';
   END IF;

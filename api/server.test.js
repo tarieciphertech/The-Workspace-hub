@@ -156,9 +156,13 @@ test('allows credentialed session checks only from the configured frontend origi
 test('returns only memberships resolved by issuer and subject', async (t) => {
   const pool = {
     async query(sql, args) {
-      assert.match(sql, /workspace_auth\.resolve_identity/);
-      assert.deepEqual(args, [identity.issuer, identity.subject]);
-      return { rows: [membership] };
+      if (sql.includes('workspace_auth.resolve_identity')) {
+        assert.deepEqual(args, [identity.issuer, identity.subject]);
+        return { rows: [membership] };
+      }
+      assert.match(sql, /workspace_auth\.update_identity_profile/);
+      assert.deepEqual(args, [identity.issuer, identity.subject, null, null, false]);
+      return { rows: [{ update_identity_profile: false }] };
     }
   };
   const baseUrl = await startApp(t, pool);
@@ -233,6 +237,72 @@ test('reads organization data only after membership check and RLS context setup'
   assert.deepEqual(await response.json(), {
     organization: { id: organizationId, slug: 'synexis', display_name: 'Synexis' }
   });
-  assert.deepEqual(statements[2].args, [membership.user_id, organizationId]);
+  assert.deepEqual(statements[2].args, [membership.user_id, organizationId, identity.issuer, identity.subject]);
   assert.equal(statements.at(-1).sql, 'COMMIT');
+});
+
+test('business record creation uses verified tenant and actor context inside the authorized transaction', async (t) => {
+  const statements = [];
+  const client = {
+    async query(sql, args = []) {
+      statements.push({ sql, args });
+      if (sql.startsWith('SELECT * FROM workspace_auth.authorize_membership')) return { rows: [membership] };
+      if (sql.includes('has_current_permission')) return { rows: [{ allowed: true }] };
+      if (sql.startsWith('INSERT INTO workspace_auth.tasks')) return { rows: [{ id: '66666666-6666-4666-8666-666666666666', title: 'Release review', version: 1 }] };
+      return { rows: [] };
+    },
+    release() {}
+  };
+  const baseUrl = await startApp(t, { async connect() { return client; } });
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/resources/tasks`, {
+    method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Release review', status: 'todo', assignee_subject: null })
+  });
+  assert.equal(response.status, 201);
+  assert.equal(statements[2].args[2], identity.issuer);
+  assert.equal(statements[2].args[3], identity.subject);
+  const insert = statements.find(({ sql }) => sql.startsWith('INSERT INTO workspace_auth.tasks'));
+  assert.ok(insert);
+  assert.equal(insert.args[0], organizationId);
+  assert.equal(insert.args[1], identity.issuer);
+  assert.equal(insert.args[2], identity.subject);
+  assert.equal(statements.at(-1).sql, 'COMMIT');
+
+  const forgedTenant = await fetch(`${baseUrl}/v1/organizations/${organizationId}/resources/tasks`, {
+    method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Forged scope', organization_id: '33333333-3333-4333-8333-333333333333' })
+  });
+  assert.equal(forgedTenant.status, 400);
+  assert.deepEqual(await forgedTenant.json(), { error: 'unknown_field' });
+});
+
+test('finance record access is denied before business queries when role permission is absent', async (t) => {
+  const statements = [];
+  const client = {
+    async query(sql, args = []) {
+      statements.push({ sql, args });
+      if (sql.startsWith('SELECT * FROM workspace_auth.authorize_membership')) return { rows: [membership] };
+      if (sql.includes('has_current_permission')) return { rows: [{ allowed: false }] };
+      return { rows: [] };
+    },
+    release() {}
+  };
+  const baseUrl = await startApp(t, { async connect() { return client; } });
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/resources/finance`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  assert.equal(response.status, 403);
+  assert.equal(statements.some(({ sql }) => sql.startsWith('SELECT count(*) FROM workspace_auth.finance_entries')), false);
+  assert.equal(statements.at(-1).sql, 'ROLLBACK');
+});
+
+test('invalid project filters fail before opening a tenant transaction', async (t) => {
+  let connected = false;
+  const baseUrl = await startApp(t, { async connect() { connected = true; throw new Error('unexpected connection'); } });
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/resources/tasks?projectId=bad`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'invalid_project_id' });
+  assert.equal(connected, false);
 });

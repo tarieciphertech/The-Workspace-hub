@@ -73,3 +73,13 @@ jobs:
           pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
           docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
             -f - < api/migrations/002_organization_administration.test.sql
+      - name: Apply business operations migration in disposable PostgreSQL
+        run: |
+          pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
+          docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
+            -f - < api/migrations/003_business_operations.sql
+      - name: Verify business operations persistence, tenant isolation, permissions, and audit
+        run: |
+          pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
+          docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
+            -f - < api/migrations/003_business_operations.test.sql
