@@ -34,13 +34,10 @@ BEGIN
   );
   IF v_count <> 2 THEN RAISE EXCEPTION 'admin should list both organization memberships'; END IF;
 
-  BEGIN
-    PERFORM * FROM workspace_auth.admin_list_members(
-      'https://auth.synexistech.co.zw', 'member-subject', '22222222-2222-4222-8222-222222222222'
-    );
-    RAISE EXCEPTION 'non-admin member must not list organization members';
-  EXCEPTION WHEN insufficient_privilege THEN NULL;
-  END;
+  SELECT count(*) INTO v_count FROM workspace_auth.admin_list_members(
+    'https://auth.synexistech.co.zw', 'member-subject', '22222222-2222-4222-8222-222222222222'
+  );
+  IF v_count <> 2 THEN RAISE EXCEPTION 'active members should see the organization directory'; END IF;
 
   BEGIN
     PERFORM * FROM workspace_auth.admin_list_audit(

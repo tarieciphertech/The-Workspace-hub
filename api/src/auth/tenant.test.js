@@ -60,7 +60,7 @@ test('starts a transaction, rechecks membership, then sets transaction-local con
   assert.deepEqual(statements[0], { sql: 'BEGIN', args: [] });
   assert.deepEqual(statements[1].args, [identity.issuer, identity.subject, membership.organization_id]);
   assert.match(statements[2].sql, /set_config\('app\.user_id', \$1, true\)/);
-  assert.deepEqual(statements[2].args, [membership.user_id, membership.organization_id]);
+  assert.deepEqual(statements[2].args, [membership.user_id, membership.organization_id, identity.issuer, identity.subject]);
   assert.match(statements[3].sql, /has_current_permission/);
   assert.deepEqual(statements[3].args, ['organization.read']);
   assert.equal(statements.at(-1).sql, 'COMMIT');

@@ -45,8 +45,10 @@ export async function withTenantTransaction(pool, identity, organizationId, oper
 
     await client.query(
       `SELECT set_config('app.user_id', $1, true),
-              set_config('app.organization_id', $2, true)`,
-      [membership.user_id, membership.organization_id]
+              set_config('app.organization_id', $2, true),
+              set_config('app.actor_issuer', $3, true),
+              set_config('app.actor_subject', $4, true)`,
+      [membership.user_id, membership.organization_id, identity.issuer, identity.subject]
     );
 
     const permissionResult = await client.query(

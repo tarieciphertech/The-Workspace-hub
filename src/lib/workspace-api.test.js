@@ -33,3 +33,29 @@ test('unexpected authorization failures fail closed', async () => {
   }));
   await assert.rejects(api.getAccess(), /access was denied/);
 });
+
+test('business module requests use the server session cookie and serialize only requested records', async () => {
+  const requests = [];
+  const api = createWorkspaceApi('https://api.example.test', async (url, options) => {
+    requests.push({ url, options });
+    return { status: 201, ok: true, async json() { return { record: { id: 'record-1' } }; } };
+  });
+  await api.createResource('org-1', 'tasks', { title: 'Review release', assignee_subject: 'verified-subject' });
+  assert.equal(requests[0].url, 'https://api.example.test/v1/organizations/org-1/resources/tasks');
+  assert.equal(requests[0].options.credentials, 'include');
+  assert.equal(requests[0].options.headers['X-Workspace-Request'], '1');
+  assert.equal(requests[0].options.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(requests[0].options.body), { title: 'Review release', assignee_subject: 'verified-subject' });
+  assert.equal(requests[0].options.headers.Authorization, undefined);
+});
+
+test('resource and audit reads encode organization selectors and fail closed on authorization errors', async () => {
+  const requests = [];
+  const api = createWorkspaceApi('https://api.example.test', async (url, options) => {
+    requests.push({ url, options });
+    return { status: 403, ok: false, async json() { return { error: 'organization_access_denied' }; } };
+  });
+  await assert.rejects(api.listResource('org-1', 'finance', { page: '2', search: 'budget' }), /organization_access_denied/);
+  assert.match(requests[0].url, /resources\/finance\?page=2&search=budget$/);
+  await assert.rejects(api.getAuditEvents('org-1'), /organization_access_denied/);
+});

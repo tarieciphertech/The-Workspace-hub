@@ -1,6 +1,6 @@
 # Synexis Workspace API
 
-This API contains the Workspace Hub OIDC backend foundation. Production currently runs an earlier API revision; the administration migration and endpoints in this worktree are not deployed or applied to the production database. The frontend's business data is not yet migrated from Supabase.
+This API contains the Workspace Hub OIDC backend foundation and the feature-branch implementation of the first shared business modules. Production still runs an earlier API revision; none of the changes described below are deployed or applied to the Oracle database. Legacy Supabase paths remain for modules that have not been migrated.
 
 ## Endpoints
 
@@ -13,6 +13,9 @@ This API contains the Workspace Hub OIDC backend foundation. Production currentl
 - `GET|POST /v1/organizations/:organizationId/invitations` and `DELETE .../:invitationId` — manage invitations. Creation returns a random token once with `Cache-Control: no-store`; it is stored only as a SHA-256 hash. No email delivery service is included, so an authorized administrator must deliver the token through an approved channel.
 - `POST /v1/invitations/accept` — accepts an invitation only for an authenticated identity with a verified email matching the invitation.
 - `GET /v1/organizations/:organizationId/audit` — reads immutable membership and invitation audit events for an organization administrator.
+- `GET|POST /v1/organizations/:organizationId/resources/{projects|tasks|opportunities|finance}` — paginated, searchable, RLS-isolated business records. Writes derive tenant and actor from the verified server identity and use role permissions.
+- `PATCH /v1/organizations/:organizationId/resources/{projects|tasks|opportunities|finance}/:id` — updates a record using optimistic version checks; updates generate audit records.
+- `GET /v1/organizations/:organizationId/assignees` — returns active members' issuer-scoped subjects and display names after `members.read` authorization.
 
 There is no automatic account or membership provisioning. A valid ZITADEL identity without an explicit local membership is denied.
 
@@ -34,9 +37,9 @@ The confidential Web client ID/secret, callback URI, frontend origin, post-logou
 
 ## Database migration boundary
 
-`migrations/001_oidc_identity_tenant_foundation.sql` creates the separate `workspace_auth` identity, organization, and membership foundation. `migrations/002_organization_administration.sql` adds a permission catalog, administrator-checked member/invitation/audit functions, and append-only audit data. The runtime `synexis_app` role gets execute-only access to fixed `SECURITY DEFINER` functions and RLS-protected organization reads; it cannot read or mutate membership, invitation, or audit tables directly. Both migrations refuse to run as `synexis_app`, as a superuser/BYPASSRLS runtime, or if the runtime role is missing. Integration tests are `migrations/001_oidc_identity_tenant_foundation.test.sql` and `migrations/002_organization_administration.test.sql`; run them only on a disposable PostgreSQL database.
+`migrations/001_oidc_identity_tenant_foundation.sql` creates the separate `workspace_auth` identity, organization, and membership foundation. `migrations/002_organization_administration.sql` adds role definitions and administrator-checked member/invitation/audit functions. `migrations/003_business_operations.sql` adds tenant-scoped projects, milestones, tasks, comments, opportunities, and finance entries with row-level security, verified member assignment checks, optimistic versions, and actor-attributed audit triggers. Each migration is additive and expects a schema-owner role; never apply it using `synexis_app`. Integration SQL tests 001–003 are intended for disposable PostgreSQL only.
 
-The seeded roles are `organization_admin` (all catalogued permissions), `manager`, and `member`. The API has no project, task, opportunity, finance, management, or governance data endpoints yet; the permission catalog does not create those modules. Those business APIs and tenant-scoped tables need implementation before those capabilities can be claimed.
+The seeded roles include `organization_admin`, `manager`, `finance_manager`, `finance_viewer`, and `member`. The feature branch currently wires list/create/update flows for projects, tasks, opportunities, and finance into the ZITADEL session-backed frontend. It does not yet implement project milestones/comments screens, full edit/archive workflows, finance budgets/invoices/reporting, dashboard summaries, management settings, QA, decisions, approvals, notifications, or email delivery. Those remain incomplete and must not be treated as deployed capabilities.
 
 The migrations do not convert or drop Supabase tables, apply to Supabase, or modify the currently deployed database. Existing migrations refer to Supabase `auth.users`, `auth.uid()`, and roles; do not apply them unchanged to Oracle PostgreSQL. Initial organization/member provisioning must remain disabled until each intended person's subject has been confirmed through that person's authenticated Workspace Hub session and the production migration/API revision has passed review and testing.
 

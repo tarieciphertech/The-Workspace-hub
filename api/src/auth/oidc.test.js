@@ -53,19 +53,19 @@ test('accepts a valid RS256 token and does not treat unverified email claims as 
   const result = await invoke(await makeToken());
   assert.equal(result.response.code, 200);
   assert.equal(result.nextCalled, true);
-  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', email: null, emailVerified: false });
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', displayName: null, email: null, emailVerified: false });
 });
 
 test('exposes an email for invitation checks only when the signed token marks it verified', async () => {
   const result = await invoke(await makeToken({ claims: { email: 'Owner@Example.test', email_verified: true } }));
-  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', email: 'owner@example.test', emailVerified: true });
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', displayName: null, email: 'owner@example.test', emailVerified: true });
 });
 
 test('accepts the configured project audience when it is one entry in the JWT aud array', async () => {
   const result = await invoke(await makeToken({ tokenAudience: ['another-client', audience] }));
   assert.equal(result.response.code, 200);
   assert.equal(result.nextCalled, true);
-  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', email: null, emailVerified: false });
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', displayName: null, email: null, emailVerified: false });
 });
 
 test('accepts an ES256 token from the configured signing algorithm allowlist', async () => {
@@ -119,7 +119,7 @@ test('accepts an opaque BFF session only through the server session resolver and
   let nextCalled = false;
   await bffVerifier(req, res, () => { nextCalled = true; });
   assert.equal(nextCalled, true);
-  assert.deepEqual(req.identity, { issuer, subject: 'session-resolved-subject', email: 'admin@example.test', emailVerified: true });
+  assert.deepEqual(req.identity, { issuer, subject: 'session-resolved-subject', displayName: null, email: 'admin@example.test', emailVerified: true });
 });
 
 test('rejects an unavailable or invalid server-side session', async () => {
