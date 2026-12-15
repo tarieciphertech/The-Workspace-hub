@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
-import { createApp } from './server.js';
+import { createHmac, randomBytes } from 'node:crypto';
+import { createApp, readEmailScheduleConfig } from './server.js';
 
 const identity = { issuer: 'https://auth.synexistech.co.zw', subject: 'verified-subject' };
 const organizationId = '22222222-2222-4222-8222-222222222222';
@@ -47,9 +48,9 @@ test('API root is an intentional JSON endpoint and does not redirect into the fr
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type')?.includes('application/json'), true);
   assert.deepEqual((await response.json()).endpoints, [
-    '/health', '/health/ready', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout',
+    '/health', '/health/ready', '/webhooks/resend', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout',
     '/v1/me', '/v1/organizations/:organizationId', '/v1/organizations/:organizationId/dashboard', '/v1/organizations/:organizationId/resources/:resource', '/v1/organizations/:organizationId/finance/reports', '/v1/organizations/:organizationId/projects/:projectId/milestones', '/v1/organizations/:organizationId/tasks/:taskId/comments', '/v1/organizations/:organizationId/approvals', '/v1/organizations/:organizationId/notifications', '/v1/organizations/:organizationId/members',
-    '/v1/organizations/:organizationId/invitations', '/v1/invitations/accept', '/v1/organizations/:organizationId/audit'
+    '/v1/organizations/:organizationId/invitations', '/v1/organizations/:organizationId/email-deliveries', '/v1/invitations/accept', '/v1/organizations/:organizationId/audit'
   ]);
 });
 
@@ -92,31 +93,115 @@ test('invitation creation fails closed if transactional email is not configured'
   assert.equal(queried, false);
 });
 
-test('configured email delivery retries failures and does not return invitation token to the browser', async (t) => {
-  let attempts = 0; let inviteTokenInEmail = false; let deliveryArgs;
-  const pool = { async query(sql, values) {
-    if (sql.includes('admin_create_invitation')) return { rows: [{ id: '55555555-5555-4555-8555-555555555555' }] };
-    if (sql.includes('record_email_delivery')) { deliveryArgs = values; return { rows: [{ record_email_delivery: 'delivery-id' }] }; }
-    return { rows: [] };
-  } };
-  const emailer = { async send(message) {
-    attempts += 1; inviteTokenInEmail = /one-time invitation code: [A-Za-z0-9_-]{43}/.test(message.text);
-    if (attempts < 2) { const error = new Error('provider failed'); error.code = 'email_provider_unavailable'; throw error; }
-    return { messageId: 'provider-message-id' };
-  } };
-  const baseUrl = await startApp(t, pool, { emailer });
+test('invitation creation durably enqueues encrypted email and does not return invitation token to browser', async (t) => {
+  let enqueueArgs; let inviteTokenInEmail = false; const statements = [];
+  const client = {
+    async query(sql, values) {
+      statements.push(sql);
+      if (sql.includes('admin_create_invitation')) return { rows: [{ id: '55555555-5555-4555-8555-555555555555' }] };
+      return { rows: [] };
+    },
+    release() {}
+  };
+  const pool = { async connect() { return client; } };
+  const emailer = { async send() { throw new Error('worker must send asynchronously'); } };
+  const emailQueue = { async enqueue(job, db) { enqueueArgs = job; inviteTokenInEmail = /one-time invitation code: [A-Za-z0-9_-]{43}/.test(job.text); assert.equal(db, client); return { id: 'job-id', status: 'pending' }; } };
+  const baseUrl = await startApp(t, pool, { emailer, emailQueue });
   const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
     method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
     body: JSON.stringify({ email: 'invitee@example.test', role: 'member' })
   });
-  assert.equal(response.status, 201);
+  assert.equal(response.status, 202);
   const body = await response.json();
-  assert.equal(body.delivery, 'sent');
+  assert.equal(body.delivery, 'queued');
   assert.equal(body.inviteToken, undefined);
-  assert.equal(attempts, 2);
   assert.equal(inviteTokenInEmail, true);
-  assert.equal(deliveryArgs[5], 'sent');
-  assert.equal(deliveryArgs[6], 'provider-message-id');
+  assert.equal(enqueueArgs.idempotencyKey, 'invitation:55555555-5555-4555-8555-555555555555');
+  assert.equal(enqueueArgs.actorSubject, identity.subject);
+  assert.deepEqual(statements, [
+    'BEGIN',
+    'SELECT * FROM workspace_auth.admin_create_invitation($1, $2, $3, $4, $5, $6)',
+    'COMMIT'
+  ]);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('invitation and queue insertion roll back together when queue persistence fails', async (t) => {
+  const statements = [];
+  const client = {
+    async query(sql) { statements.push(sql); return { rows: [{ id: '55555555-5555-4555-8555-555555555555' }] }; },
+    release() {}
+  };
+  const pool = { async connect() { return client; } };
+  const baseUrl = await startApp(t, pool, {
+    emailer: { async send() {} },
+    emailQueue: { async enqueue() { throw new Error('database unavailable'); } }
+  });
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
+    method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'invitee@example.test', role: 'member' })
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'invitation_queue_unavailable' });
+  assert.deepEqual(statements, [
+    'BEGIN',
+    'SELECT * FROM workspace_auth.admin_create_invitation($1, $2, $3, $4, $5, $6)',
+    'ROLLBACK'
+  ]);
+});
+
+test('Resend webhook endpoint accepts only verified raw events and is replay-aware downstream', async (t) => {
+  const signingKey = randomBytes(32);
+  const secret = `whsec_${signingKey.toString('base64')}`;
+  const id = 'evt_test_1'; const timestamp = String(Math.floor(Date.now() / 1000));
+  const rawBody = Buffer.from(JSON.stringify({
+    type: 'email.delivered', created_at: new Date(Number(timestamp) * 1000).toISOString(),
+    data: { email_id: 'mail_test_1' }
+  }));
+  const signature = createHmac('sha256', signingKey).update(`${id}.${timestamp}.`).update(rawBody).digest('base64');
+  const calls = [];
+  const baseUrl = await startApp(t, { async query(sql, values) { calls.push({ sql, values }); return { rows: [{ reconcile_email_provider_event: true }] }; } }, { resendWebhookSecret: secret });
+  const invalid = await fetch(`${baseUrl}/webhooks/resend`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': 'v1,invalid' },
+    body: rawBody
+  });
+  assert.equal(invalid.status, 401);
+  assert.equal(calls.length, 0);
+  const accepted = await fetch(`${baseUrl}/webhooks/resend`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` },
+    body: rawBody
+  });
+  assert.equal(accepted.status, 202);
+  assert.match(calls[0].sql, /reconcile_email_provider_event/);
+  assert.deepEqual(calls[0].values, [id, 'mail_test_1', 'email.delivered', new Date(Number(timestamp) * 1000).toISOString()]);
+});
+
+test('verified provider webhooks receive a retryable response when persistence is unavailable', async (t) => {
+  const signingKey = randomBytes(32);
+  const secret = `whsec_${signingKey.toString('base64')}`;
+  const id = 'evt_retry_test'; const timestamp = String(Math.floor(Date.now() / 1000));
+  const rawBody = Buffer.from(JSON.stringify({
+    type: 'email.delivered', created_at: new Date(Number(timestamp) * 1000).toISOString(),
+    data: { email_id: 'mail_retry_test' }
+  }));
+  const signature = createHmac('sha256', signingKey).update(`${id}.${timestamp}.`).update(rawBody).digest('base64');
+  const baseUrl = await startApp(t, { async query() { throw new Error('database unavailable'); } }, { resendWebhookSecret: secret });
+  const response = await fetch(`${baseUrl}/webhooks/resend`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` },
+    body: rawBody
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'provider_event_temporarily_unavailable' });
+});
+
+test('email scheduler intervals use bounded configuration', () => {
+  assert.deepEqual(readEmailScheduleConfig({}), {
+    notificationIntervalMs: 60_000, workerIntervalMs: 5_000, workerBatchSize: 10
+  });
+  assert.deepEqual(readEmailScheduleConfig({
+    NOTIFICATION_SCHEDULER_INTERVAL_MS: '120000', EMAIL_WORKER_INTERVAL_MS: '3000', EMAIL_WORKER_BATCH_SIZE: '20'
+  }), { notificationIntervalMs: 120_000, workerIntervalMs: 3_000, workerBatchSize: 20 });
+  assert.throws(() => readEmailScheduleConfig({ EMAIL_WORKER_BATCH_SIZE: '21' }), /must be an integer/);
 });
 
 test('invitation acceptance requires server-verified email and never trusts request identity fields', async (t) => {

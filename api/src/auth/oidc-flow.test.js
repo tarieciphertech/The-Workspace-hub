@@ -50,8 +50,8 @@ function readCookie(header, cookieName) {
   return value?.match(/^[^=]+=([^;]*)/)?.[1];
 }
 
-async function idToken({ nonce, tokenIssuer = issuer, audience = clientId, authorizedParty, expiresAt = Math.floor(Date.now() / 1000) + 600, key = privateKey } = {}) {
-  return new SignJWT({ nonce, name: 'Test User', ...(authorizedParty ? { azp: authorizedParty } : {}) }).setProtectedHeader({ alg: 'RS256', kid: 'flow-test-key' })
+async function idToken({ nonce, tokenIssuer = issuer, audience = clientId, authorizedParty, expiresAt = Math.floor(Date.now() / 1000) + 600, key = privateKey, email, emailVerified } = {}) {
+  return new SignJWT({ nonce, name: 'Test User', ...(email ? { email, email_verified: emailVerified } : {}), ...(authorizedParty ? { azp: authorizedParty } : {}) }).setProtectedHeader({ alg: 'RS256', kid: 'flow-test-key' })
     .setIssuer(tokenIssuer).setAudience(audience).setSubject('oidc-user-42')
     .setIssuedAt().setExpirationTime(expiresAt).sign(key);
 }
@@ -164,12 +164,15 @@ test('authorization code flow uses discovery, state, nonce and S256 PKCE, then r
 });
 
 test('does not expose an email for a userinfo subject mismatch or unverified email', async () => {
-  for (const userInfo of [
-    { sub: 'different-user', email: 'cipher@synexistech.co.zw', email_verified: true },
-    { sub: 'oidc-user-42', email: 'cipher@synexistech.co.zw', email_verified: false }
+  for (const { userInfo, tokenOptions } of [
+    { userInfo: { sub: 'different-user', email: 'cipher@synexistech.co.zw', email_verified: true } },
+    {
+      userInfo: { sub: 'oidc-user-42', email: 'unverified@example.test', email_verified: false },
+      tokenOptions: { email: 'verified@example.test', emailVerified: true }
+    }
   ]) {
     const store = makeStore(Date.now);
-    const mock = fakeFetch({ userInfo });
+    const mock = fakeFetch({ userInfo, tokenOptions });
     const flow = createOidcFlow({ config: config(), store, fetchImpl: mock.fetch, keySet });
     const { txnCookie, transactionId } = await initiate(flow);
     const transaction = await store.get('transaction', transactionId);

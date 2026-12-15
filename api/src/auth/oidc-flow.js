@@ -185,10 +185,14 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
           redirect: 'error'
         });
         if (userInfo.sub !== payload.sub) return res.status(401).json({ error: 'invalid_oidc_userinfo_subject' });
+        const userInfoHasEmail = typeof userInfo.email === 'string';
+        const userInfoEmailVerified = userInfo.email_verified === true;
         profile = {
           name: typeof userInfo.name === 'string' ? userInfo.name : profile.name,
-          email: typeof userInfo.email === 'string' ? userInfo.email.trim().toLowerCase() : profile.email,
-          emailVerified: userInfo.email_verified === true || profile.emailVerified
+          email: userInfoHasEmail
+            ? (userInfoEmailVerified ? userInfo.email.trim().toLowerCase() : null)
+            : profile.email,
+          emailVerified: userInfoHasEmail ? userInfoEmailVerified : profile.emailVerified
         };
       } catch {
         // A verified ID token still establishes identity. Without verified

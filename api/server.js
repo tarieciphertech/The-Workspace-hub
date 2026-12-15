@@ -9,6 +9,7 @@ import { MembershipDeniedError, resolveWorkspaceIdentity, withTenantTransaction 
 import { createOidcFlow, readOidcFlowConfig } from './src/auth/oidc-flow.js';
 import { createEncryptedPgStore } from './src/auth/session-store.js';
 import { createResendMailer } from './src/email/resend.js';
+import { createEncryptedEmailQueue, createEmailWorker, verifyResendWebhook } from './src/email/queue.js';
 
 const { Pool } = pg;
 const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -97,7 +98,25 @@ function sendAdminError(error, res) {
   }
 }
 
-export function createApp({ pool, requireIdentity, oidcFlow = null, emailer = null }) {
+function readInterval(environment, name, fallback, minimum, maximum) {
+  const configured = environment[name];
+  if (configured === undefined) return fallback;
+  const value = Number(configured);
+  if (!Number.isInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`);
+  }
+  return value;
+}
+
+export function readEmailScheduleConfig(environment = process.env) {
+  return Object.freeze({
+    notificationIntervalMs: readInterval(environment, 'NOTIFICATION_SCHEDULER_INTERVAL_MS', 60_000, 1_000, 86_400_000),
+    workerIntervalMs: readInterval(environment, 'EMAIL_WORKER_INTERVAL_MS', 5_000, 250, 60_000),
+    workerBatchSize: readInterval(environment, 'EMAIL_WORKER_BATCH_SIZE', 10, 1, 20)
+  });
+}
+
+export function createApp({ pool, requireIdentity, oidcFlow = null, emailer = null, emailQueue = null, resendWebhookSecret = null }) {
   if (!pool || typeof requireIdentity !== 'function') {
     throw new Error('createApp requires a database pool and OIDC identity middleware');
   }
@@ -105,6 +124,17 @@ export function createApp({ pool, requireIdentity, oidcFlow = null, emailer = nu
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());
+  app.post('/webhooks/resend', express.raw({ type: 'application/json', limit: '64kb' }), async (req, res) => {
+    const event = verifyResendWebhook(req.body, req.headers, resendWebhookSecret);
+    if (!event) return res.status(401).json({ error: 'invalid_provider_webhook' });
+    try {
+      await pool.query('SELECT workspace_auth.reconcile_email_provider_event($1,$2,$3,$4)', [event.id,event.emailId,event.type,event.occurredAt]);
+      return res.status(202).json({ received: true });
+    } catch {
+      console.error(JSON.stringify({ event: 'provider_webhook_reconciliation_failed', code: 'database_error' }));
+      return res.status(503).json({ error: 'provider_event_temporarily_unavailable' });
+    }
+  });
   app.use(express.json({ limit: '100kb' }));
   app.use((req, res, next) => {
     const startedAt = process.hrtime.bigint();
@@ -669,6 +699,16 @@ export function createApp({ pool, requireIdentity, oidcFlow = null, emailer = nu
     } catch (error) { return sendAdminError(error, res); }
   });
 
+  app.get('/v1/organizations/:organizationId/email-deliveries', requireIdentity, async (req, res) => {
+    const { organizationId } = req.params;
+    if (!ORGANIZATION_ID_PATTERN.test(organizationId)) return res.status(400).json({ error: 'invalid_organization_id' });
+    try {
+      const result = await pool.query('SELECT * FROM workspace_auth.admin_list_email_jobs($1,$2,$3,$4)',
+        [req.identity.issuer, req.identity.subject, organizationId, 100]);
+      return res.status(200).json({ deliveries: result.rows });
+    } catch (error) { return sendAdminError(error, res); }
+  });
+
   app.post('/v1/organizations/:organizationId/invitations', requireIdentity, async (req, res) => {
     const { organizationId } = req.params;
     const { email, role } = req.body || {};
@@ -676,30 +716,36 @@ export function createApp({ pool, requireIdentity, oidcFlow = null, emailer = nu
     if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !ROLE_KEYS.has(role)) {
       return res.status(400).json({ error: 'invalid_invitation' });
     }
-    if (!emailer) return res.status(503).json({ error: 'email_delivery_not_configured' });
+    if (!emailer || !emailQueue) return res.status(503).json({ error: 'email_delivery_not_configured' });
     const inviteToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(inviteToken).digest('hex');
+    let client;
+    let queueAttempted = false;
     try {
-      const result = await pool.query(
+      client = await pool.connect();
+      await client.query('BEGIN');
+      const result = await client.query(
         'SELECT * FROM workspace_auth.admin_create_invitation($1, $2, $3, $4, $5, $6)',
         [req.identity.issuer, req.identity.subject, organizationId, email.trim().toLowerCase(), role, tokenHash]
       );
-      let delivery = 'failed'; let messageId = null; let errorCode = null;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        try {
-          const sent = await emailer.send({ to: email.trim().toLowerCase(), subject: 'Workspace Hub invitation', text: `You have been invited to Synexis Workspace Hub. Sign in at ${oidcFlow?.config?.appOrigin || process.env.APP_ORIGIN || 'the Workspace Hub'}, then enter this one-time invitation code: ${inviteToken}` });
-          delivery = 'sent'; messageId = sent.messageId; errorCode = null; break;
-        } catch (error) { errorCode = typeof error?.code === 'string' ? error.code.slice(0,80) : 'email_delivery_failed'; }
-      }
-      const recipientHash = createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
-      await pool.query('SELECT workspace_auth.record_email_delivery($1,$2,$3,$4,$5,$6,$7,$8)', [req.identity.issuer,req.identity.subject,organizationId,recipientHash,'invitation',delivery,messageId,errorCode]);
+      queueAttempted = true;
+      await emailQueue.enqueue({ organizationId, jobType: 'invitation', resourceType: 'invitation', resourceId: result.rows[0].id,
+        idempotencyKey: `invitation:${result.rows[0].id}`, to: email.trim().toLowerCase(), subject: 'Workspace Hub invitation',
+        text: `You have been invited to Synexis Workspace Hub. Sign in at ${oidcFlow?.config?.appOrigin || process.env.APP_ORIGIN || 'the Workspace Hub'}, then enter this one-time invitation code: ${inviteToken}`,
+        actorIssuer: req.identity.issuer, actorSubject: req.identity.subject }, client);
+      await client.query('COMMIT');
       res.setHeader('Cache-Control', 'no-store');
-      if (delivery !== 'sent') {
-        await pool.query('SELECT workspace_auth.admin_revoke_invitation($1,$2,$3,$4)', [req.identity.issuer,req.identity.subject,organizationId,result.rows[0].id]);
-        return res.status(502).json({ error: 'invitation_delivery_failed' });
+      return res.status(202).json({ invitation: result.rows[0], delivery: 'queued' });
+    } catch (error) {
+      if (client) {
+        try { await client.query('ROLLBACK'); }
+        catch { console.error(JSON.stringify({ event: 'invitation_transaction_rollback_failed', code: 'database_error' })); }
       }
-      return res.status(201).json({ invitation: result.rows[0], delivery });
-    } catch (error) { return sendAdminError(error, res); }
+      if (queueAttempted) return res.status(503).json({ error: 'invitation_queue_unavailable' });
+      return sendAdminError(error, res);
+    } finally {
+      client?.release();
+    }
   });
 
   app.delete('/v1/organizations/:organizationId/invitations/:invitationId', requireIdentity, async (req, res) => {
@@ -754,7 +800,7 @@ export function createApp({ pool, requireIdentity, oidcFlow = null, emailer = nu
     res.json({
       name: 'Synexis Workspace API',
       version: '0.1.0',
-      endpoints: ['/health', '/health/ready', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout', '/v1/me', '/v1/organizations/:organizationId', '/v1/organizations/:organizationId/dashboard', '/v1/organizations/:organizationId/resources/:resource', '/v1/organizations/:organizationId/finance/reports', '/v1/organizations/:organizationId/projects/:projectId/milestones', '/v1/organizations/:organizationId/tasks/:taskId/comments', '/v1/organizations/:organizationId/approvals', '/v1/organizations/:organizationId/notifications', '/v1/organizations/:organizationId/members', '/v1/organizations/:organizationId/invitations', '/v1/invitations/accept', '/v1/organizations/:organizationId/audit']
+      endpoints: ['/health', '/health/ready', '/webhooks/resend', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout', '/v1/me', '/v1/organizations/:organizationId', '/v1/organizations/:organizationId/dashboard', '/v1/organizations/:organizationId/resources/:resource', '/v1/organizations/:organizationId/finance/reports', '/v1/organizations/:organizationId/projects/:projectId/milestones', '/v1/organizations/:organizationId/tasks/:taskId/comments', '/v1/organizations/:organizationId/approvals', '/v1/organizations/:organizationId/notifications', '/v1/organizations/:organizationId/members', '/v1/organizations/:organizationId/invitations', '/v1/organizations/:organizationId/email-deliveries', '/v1/invitations/accept', '/v1/organizations/:organizationId/audit']
     });
   });
 
@@ -791,27 +837,57 @@ export function createPool(environment = process.env) {
 }
 
 export async function startServer(environment = process.env) {
+  const emailSchedule = readEmailScheduleConfig(environment);
   const oidcConfiguration = readOidcConfiguration(environment);
   const oidcFlowConfig = readOidcFlowConfig(environment);
   const pool = createPool(environment);
   const oidcStore = createEncryptedPgStore(pool, oidcFlowConfig.encryptionKey);
   const oidcFlow = createOidcFlow({ config: oidcFlowConfig, store: oidcStore });
   const emailer = createResendMailer({ apiKey: environment.RESEND_API_KEY, from: environment.EMAIL_FROM });
+  const emailQueue = emailer && environment.EMAIL_QUEUE_ENCRYPTION_KEY
+    ? createEncryptedEmailQueue(pool, environment.EMAIL_QUEUE_ENCRYPTION_KEY) : null;
+  const emailWorker = createEmailWorker({ queue: emailQueue, emailer, limit: emailSchedule.workerBatchSize });
   const app = createApp({
     pool,
     requireIdentity: createRequireIdentity(oidcConfiguration, { resolveSession: oidcFlow.resolveCookieIdentity }),
     oidcFlow,
-    emailer
+    emailer, emailQueue, resendWebhookSecret: environment.RESEND_WEBHOOK_SECRET
   });
-  const notificationTimer = setInterval(async () => {
+  let notificationRunning = false;
+  const runNotificationSchedule = async () => {
+    if (notificationRunning) return;
+    notificationRunning = true;
     try {
       const result = await pool.query('SELECT workspace_auth.enqueue_due_notifications(current_date) AS created');
       if (result.rows[0]?.created > 0) console.log(JSON.stringify({ event: 'scheduled_notifications_enqueued', count: result.rows[0].created }));
+      if (emailQueue) {
+        const candidates = await pool.query('SELECT * FROM workspace_auth.list_due_notification_email_candidates($1)', [100]);
+        for (const row of candidates.rows) {
+          await emailQueue.enqueue({ organizationId: row.organization_id, jobType: 'notification', resourceType: 'notifications',
+            resourceId: row.notification_id, idempotencyKey: `notification:${row.notification_id}`, to: row.email,
+            subject: row.title, text: row.body, actorIssuer: row.issuer, actorSubject: row.subject });
+        }
+        if (candidates.rowCount) console.log(JSON.stringify({ event: 'notification_email_jobs_enqueued', count: candidates.rowCount }));
+      }
     } catch (error) {
-      if (error?.code !== '42883' && error?.code !== '42P01') console.error(JSON.stringify({ event: 'scheduled_notifications_failed', code: 'database_error' }));
+      console.error(JSON.stringify({ event: 'scheduled_notifications_failed', code: 'database_error' }));
+    } finally {
+      notificationRunning = false;
     }
-  }, 60_000);
+  };
+  void runNotificationSchedule();
+  const notificationTimer = setInterval(() => { void runNotificationSchedule(); }, emailSchedule.notificationIntervalMs);
   notificationTimer.unref();
+  const runEmailWorker = () => {
+    emailWorker?.processBatch().then((count) => {
+      if (count) console.log(JSON.stringify({ event: 'email_jobs_processed', count }));
+    }).catch(() => console.error(JSON.stringify({ event: 'email_worker_failed', code: 'worker_error' })));
+  };
+  if (emailWorker) runEmailWorker();
+  const emailTimer = emailWorker ? setInterval(() => {
+    runEmailWorker();
+  }, emailSchedule.workerIntervalMs) : null;
+  emailTimer?.unref();
   const port = Number(environment.PORT || 4000);
   const server = app.listen(port, '0.0.0.0', () => {
     console.log(`Synexis Workspace API listening on port ${port}`);
@@ -821,6 +897,7 @@ export async function startServer(environment = process.env) {
     console.log(`${signal} received; shutting down`);
     server.close(async () => {
       clearInterval(notificationTimer);
+      if (emailTimer) clearInterval(emailTimer);
       await pool.end().catch(() => {});
       process.exit(0);
     });

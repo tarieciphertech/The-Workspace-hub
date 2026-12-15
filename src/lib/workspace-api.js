@@ -135,6 +135,9 @@ export function createWorkspaceApi(base, fetchImpl = fetch) {
     async listInvitations(organizationId) {
       return request(`/v1/organizations/${encodeURIComponent(organizationId)}/invitations`);
     },
+    async listEmailDeliveries(organizationId) {
+      return request(`/v1/organizations/${encodeURIComponent(organizationId)}/email-deliveries`);
+    },
     async createInvitation(organizationId, invitation) {
       return request(`/v1/organizations/${encodeURIComponent(organizationId)}/invitations`, { method: 'POST', body: JSON.stringify(invitation) });
     },
