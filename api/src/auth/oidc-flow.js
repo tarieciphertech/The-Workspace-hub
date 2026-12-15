@@ -111,12 +111,18 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
     const transactionId = cookies[COOKIE_TRANSACTION];
     const code = req.query.code;
     const state = req.query.state;
+    const providerError = req.query.error;
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Set-Cookie', [cookie(COOKIE_TRANSACTION, '', 0), cookie(COOKIE_SESSION, '', 0)]);
-    if (!transactionId || typeof code !== 'string' || typeof state !== 'string') return res.status(400).json({ error: 'invalid_oidc_callback' });
+    if (!transactionId || typeof state !== 'string') return res.status(400).json({ error: 'invalid_oidc_callback' });
     const transaction = await store.get('transaction', digest(transactionId));
     await store.delete('transaction', digest(transactionId));
     if (!transaction || !equal(state, transaction.state)) return res.status(400).json({ error: 'invalid_oidc_state' });
+    if (typeof providerError === 'string') {
+      const reason = providerError === 'access_denied' ? 'cancelled' : 'failed';
+      return res.redirect(303, `${config.appOrigin}/?auth_error=${reason}`);
+    }
+    if (typeof code !== 'string' || !code) return res.status(400).json({ error: 'invalid_oidc_callback' });
     if (typeof transaction.nonce !== 'string' || typeof transaction.verifier !== 'string' || transaction.verifier.length < 43) {
       return res.status(400).json({ error: 'invalid_oidc_transaction' });
     }

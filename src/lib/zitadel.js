@@ -1,4 +1,6 @@
-const configuredBase = import.meta.env.VITE_API_BASE_URL?.trim();
+import { createWorkspaceApi } from './workspace-api.js';
+
+const configuredBase = import.meta.env?.VITE_API_BASE_URL?.trim();
 
 function getApiBase() {
   if (!configuredBase) return null;
@@ -20,6 +22,12 @@ export async function getZitadelSession() {
   const response = await fetch(`${base}/auth/session`, { credentials: 'include', cache: 'no-store' });
   if (!response.ok) throw new Error('Could not restore the ZITADEL session');
   return response.json();
+}
+
+export async function getWorkspaceAccess() {
+  const base = getApiBase();
+  if (!base) return { status: 'configuration-error' };
+  return createWorkspaceApi(base).getAccess();
 }
 
 export function beginZitadelLogin() {

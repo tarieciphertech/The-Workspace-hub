@@ -41,11 +41,56 @@ test('health endpoints do not disclose database name or role', async (t) => {
   assert.deepEqual(await ready.json(), { status: 'ready', service: 'synexis-workspace-api' });
 });
 
+test('API root is an intentional JSON endpoint and does not redirect into the frontend', async (t) => {
+  const baseUrl = await startApp(t, { async query() { return { rows: [] }; } });
+  const response = await fetch(`${baseUrl}/`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type')?.includes('application/json'), true);
+  assert.deepEqual((await response.json()).endpoints, [
+    '/health', '/health/ready', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout',
+    '/v1/me', '/v1/organizations/:organizationId'
+  ]);
+});
+
 test('requires a bearer identity for workspace routes', async (t) => {
   const baseUrl = await startApp(t, { async query() { return { rows: [] }; } });
   const response = await fetch(`${baseUrl}/v1/me`);
   assert.equal(response.status, 401);
   assert.deepEqual(await response.json(), { error: 'unauthorized' });
+});
+
+test('allows credentialed session checks only from the configured frontend origin', async (t) => {
+  const oidcFlow = {
+    config: { appOrigin: 'https://workspace.synexistech.co.zw' },
+    login(_req, res) { return Promise.resolve(res.sendStatus(200)); },
+    callback(_req, res) { return Promise.resolve(res.sendStatus(200)); },
+    session(_req, res) { return Promise.resolve(res.status(200).json({ authenticated: false })); },
+    logout(_req, res) { return Promise.resolve(res.sendStatus(200)); },
+    requireSameOrigin(_req, _res, next) { return next(); }
+  };
+  const server = createApp({
+    pool: { async query() { return { rows: [] }; } },
+    requireIdentity: testIdentity,
+    oidcFlow
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const session = await fetch(`${baseUrl}/auth/session`, { headers: { origin: oidcFlow.config.appOrigin } });
+  assert.equal(session.status, 200);
+  assert.equal(session.headers.get('access-control-allow-origin'), oidcFlow.config.appOrigin);
+  assert.equal(session.headers.get('access-control-allow-credentials'), 'true');
+  assert.deepEqual(await session.json(), { authenticated: false });
+
+  const preflight = await fetch(`${baseUrl}/auth/session`, {
+    method: 'OPTIONS',
+    headers: { origin: oidcFlow.config.appOrigin, 'access-control-request-method': 'GET' }
+  });
+  assert.equal(preflight.status, 204);
+
+  const attacker = await fetch(`${baseUrl}/auth/session`, { headers: { origin: 'https://attacker.example' } });
+  assert.equal(attacker.status, 403);
 });
 
 test('returns only memberships resolved by issuer and subject', async (t) => {
@@ -69,6 +114,20 @@ test('returns only memberships resolved by issuer and subject', async (t) => {
       role: 'partner'
     }]
   });
+});
+
+test('denies an authenticated identity without a provisioned organization membership', async (t) => {
+  const pool = {
+    async query(sql, args) {
+      assert.match(sql, /workspace_auth\.resolve_identity/);
+      assert.deepEqual(args, [identity.issuer, identity.subject]);
+      return { rows: [] };
+    }
+  };
+  const baseUrl = await startApp(t, pool);
+  const response = await fetch(`${baseUrl}/v1/me`, { headers: { authorization: 'Bearer test-token' } });
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: 'identity_not_provisioned' });
 });
 
 test('denies an organization selector without membership and never queries tenant data', async (t) => {

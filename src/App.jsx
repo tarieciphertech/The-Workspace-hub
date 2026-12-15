@@ -6,7 +6,8 @@ import {
   Search, Settings2, ShieldCheck, Target, Users, X, Zap, ClipboardList, History
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
-import { beginZitadelLogin, beginZitadelLogout, getZitadelSession, isZitadelConfigured } from './lib/zitadel'
+import { beginZitadelLogin, beginZitadelLogout, getWorkspaceAccess, getZitadelSession, isZitadelConfigured } from './lib/zitadel'
+import { canUsePreviewMode, getLoginErrorMessage, getWorkspaceAuthState } from './lib/workspace-auth-state'
 
 const NAV = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'WORKSPACE' },
@@ -40,6 +41,9 @@ const initials = value => String(value || 'Partner').split(/\s+/).map(part => pa
 function Button({ children, variant = 'primary', ...props }) {
   return <button className={'button ' + variant} {...props}>{children}</button>
 }
+function readPreviewRecords(key, fallback) {
+  try { return JSON.parse(window.localStorage.getItem(key)) || fallback } catch { return fallback }
+}
 function Stat({ label, value, note, icon: Icon, trend }) {
   return <div className="stat-card"><div className="stat-top"><span>{label}</span><span className="stat-icon"><Icon size={17}/></span></div><strong className="stat-value">{value}</strong><div className="stat-note">{trend === 'up' ? <ArrowUpRight size={14}/> : trend === 'down' ? <ArrowDownRight size={14}/> : <Activity size={14}/>}<span>{note}</span></div></div>
 }
@@ -47,24 +51,26 @@ function Badge({ children, tone = 'neutral' }) { return <span className={'badge 
 function Empty({ title, text }) { return <div className="empty-state"><div className="empty-icon"><CircleHelp size={20}/></div><strong>{title}</strong><span>{text}</span></div> }
 
 export default function App() {
+  const previewMode = canUsePreviewMode({ development: import.meta.env.DEV, supabaseConfigured: isSupabaseConfigured, zitadelConfigured: isZitadelConfigured })
   const [session, setSession] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
   const [zitadelSession, setZitadelSession] = useState(null)
-  const [zitadelError, setZitadelError] = useState('')
+  const [zitadelAccess, setZitadelAccess] = useState(null)
+  const [zitadelError, setZitadelError] = useState(() => getLoginErrorMessage(new URLSearchParams(window.location.search).get('auth_error')))
   const [zitadelBusy, setZitadelBusy] = useState(false)
   const [userProfile, setUserProfile] = useState(null)
   const [organization, setOrganization] = useState(null)
   const [active, setActive] = useState('overview')
-  const [tasks, setTasks] = useState(() => { try { return JSON.parse(window.localStorage.getItem('workspace-hub-preview-tasks')) || DEMO_TASKS } catch { return DEMO_TASKS } })
-  const [leads, setLeads] = useState(() => { try { return JSON.parse(window.localStorage.getItem('workspace-hub-preview-leads')) || DEMO_LEADS } catch { return DEMO_LEADS } })
-  const [projects, setProjects] = useState(() => { try { return JSON.parse(window.localStorage.getItem('workspace-hub-preview-projects')) || DEMO_PROJECTS } catch { return DEMO_PROJECTS } })
-  const [defects, setDefects] = useState(() => { try { return JSON.parse(window.localStorage.getItem('workspace-hub-preview-defects')) || [] } catch { return [] } })
-  const [decisions, setDecisions] = useState(() => { try { return JSON.parse(window.localStorage.getItem('workspace-hub-preview-decisions')) || [] } catch { return [] } })
-  const [financeEntries, setFinanceEntries] = useState(() => { try { return JSON.parse(window.localStorage.getItem('workspace-hub-preview-finance')) || [] } catch { return [] } })
-  const [approvalRequests, setApprovalRequests] = useState(() => { try { return JSON.parse(window.localStorage.getItem('workspace-hub-preview-approvals')) || [] } catch { return [] } })
+  const [tasks, setTasks] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-tasks', DEMO_TASKS) : [])
+  const [leads, setLeads] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-leads', DEMO_LEADS) : [])
+  const [projects, setProjects] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-projects', DEMO_PROJECTS) : [])
+  const [defects, setDefects] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-defects', []) : [])
+  const [decisions, setDecisions] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-decisions', []) : [])
+  const [financeEntries, setFinanceEntries] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-finance', []) : [])
+  const [approvalRequests, setApprovalRequests] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-approvals', []) : [])
   const [auditEvents, setAuditEvents] = useState([])
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -78,21 +84,42 @@ export default function App() {
   useEffect(() => {
     let active = true
     const restore = async () => {
-      const tasks = []
-      if (isSupabaseConfigured) {
-        tasks.push(supabase.auth.getSession().then(({ data }) => { if (active) setSession(data.session) }))
-      }
       if (isZitadelConfigured) {
-        tasks.push(getZitadelSession().then((value) => { if (active) setZitadelSession(value?.authenticated ? value : null) }).catch(() => {
-          if (active) setZitadelError('ZITADEL session service is unavailable. Existing sign-in remains available.')
-        }))
+        try {
+          const value = await getZitadelSession()
+          if (!active) return
+          setZitadelSession(value?.authenticated ? value : null)
+          if (value?.authenticated) {
+            const access = await getWorkspaceAccess()
+            if (active) setZitadelAccess(access)
+          } else if (active) setZitadelAccess({ status: 'unauthenticated' })
+        } catch {
+          if (active) {
+            setZitadelSession(null)
+            setZitadelAccess({ status: 'error' })
+            setZitadelError('The sign-in service is unavailable. Please retry shortly.')
+          }
+        }
+      } else if (isSupabaseConfigured) {
+        try {
+          const { data } = await supabase.auth.getSession()
+          if (active) setSession(data.session)
+        } catch {
+          if (active) setAuthError('The sign-in service is unavailable. Please retry shortly.')
+        }
       }
-      await Promise.all(tasks)
       if (active) setAuthLoading(false)
     }
     restore()
-    const subscription = isSupabaseConfigured ? supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession)).data.subscription : null
+    const subscription = !isZitadelConfigured && isSupabaseConfigured ? supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession)).data.subscription : null
     return () => { active = false; subscription?.unsubscribe() }
+  }, [])
+
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('auth_error')) return
+    url.searchParams.delete('auth_error')
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
   }, [])
 
   useEffect(() => {
@@ -104,7 +131,11 @@ export default function App() {
     if (!zitadelSession?.expiresAt) return undefined
     const delay = Math.max(0, new Date(zitadelSession.expiresAt).getTime() - Date.now())
     const timer = window.setTimeout(() => {
-      getZitadelSession().then((value) => setZitadelSession(value?.authenticated ? value : null)).catch(() => setZitadelSession(null))
+      getZitadelSession().then(async (value) => {
+        setZitadelSession(value?.authenticated ? value : null)
+        if (value?.authenticated) setZitadelAccess(await getWorkspaceAccess())
+        else setZitadelAccess({ status: 'unauthenticated' })
+      }).catch(() => { setZitadelSession(null); setZitadelAccess({ status: 'error' }) })
     }, delay)
     return () => window.clearTimeout(timer)
   }, [zitadelSession?.expiresAt])
@@ -205,13 +236,13 @@ export default function App() {
     if (error) setLoadError(error.message); else setTasks(current => current.map(row => row.id === task.id ? { ...row, status } : row))
   }
 
-  useEffect(() => { if (!isSupabaseConfigured) { try { window.localStorage.setItem('workspace-hub-preview-tasks', JSON.stringify(tasks)) } catch {} } }, [tasks])
-  useEffect(() => { if (!isSupabaseConfigured) { try { window.localStorage.setItem('workspace-hub-preview-leads', JSON.stringify(leads)) } catch {} } }, [leads])
-  useEffect(() => { if (!isSupabaseConfigured) { try { window.localStorage.setItem('workspace-hub-preview-projects', JSON.stringify(projects)) } catch {} } }, [projects])
-  useEffect(() => { if (!isSupabaseConfigured) { try { window.localStorage.setItem('workspace-hub-preview-defects', JSON.stringify(defects)) } catch {} } }, [defects])
-  useEffect(() => { if (!isSupabaseConfigured) { try { window.localStorage.setItem('workspace-hub-preview-decisions', JSON.stringify(decisions)) } catch {} } }, [decisions])
-  useEffect(() => { if (!isSupabaseConfigured) { try { window.localStorage.setItem('workspace-hub-preview-finance', JSON.stringify(financeEntries)) } catch {} } }, [financeEntries])
-  useEffect(() => { if (!isSupabaseConfigured) { try { window.localStorage.setItem('workspace-hub-preview-approvals', JSON.stringify(approvalRequests)) } catch {} } }, [approvalRequests])
+  useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-tasks', JSON.stringify(tasks)) } catch {} } }, [previewMode, tasks])
+  useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-leads', JSON.stringify(leads)) } catch {} } }, [previewMode, leads])
+  useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-projects', JSON.stringify(projects)) } catch {} } }, [previewMode, projects])
+  useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-defects', JSON.stringify(defects)) } catch {} } }, [previewMode, defects])
+  useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-decisions', JSON.stringify(decisions)) } catch {} } }, [previewMode, decisions])
+  useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-finance', JSON.stringify(financeEntries)) } catch {} } }, [previewMode, financeEntries])
+  useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-approvals', JSON.stringify(approvalRequests)) } catch {} } }, [previewMode, approvalRequests])
 
   const activeTasks = tasks.filter(task => task.status !== 'done' && task.status !== 'cancelled')
   const overdue = activeTasks.filter(task => task.due_date && task.due_date < new Date().toISOString().slice(0, 10))
@@ -221,10 +252,20 @@ export default function App() {
   const currentNav = NAV.find(item => item.id === active) || NAV[0]
   const filteredTasks = useMemo(() => tasks.filter(task => [task.title, task.department, task.priority, task.status, task.owner_name].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase())), [tasks, search])
 
-  if (authLoading) return <div className="loading-screen"><div className="loader-mark"><Zap size={24}/></div><span>Preparing your workspace…</span></div>
+  const workspaceAuthState = getWorkspaceAuthState({
+    zitadelConfigured: isZitadelConfigured,
+    loading: authLoading,
+    session: zitadelSession,
+    access: zitadelAccess,
+    previewAllowed: previewMode
+  })
+  if (workspaceAuthState === 'loading') return <div className="loading-screen"><div className="loader-mark"><Zap size={24}/></div><span>Preparing your workspace…</span></div>
+  if (isZitadelConfigured && workspaceAuthState === 'sign-in') return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Welcome back to Synexis.</h1><p className="muted">Sign in with your Synexis identity to check your workspace access.</p>{zitadelError && <div className="inline-error" role="alert">{zitadelError}</div>}<button type="button" className="button secondary zitadel-button" onClick={() => { try { setZitadelBusy(true); beginZitadelLogin() } catch { setZitadelBusy(false); setZitadelError('ZITADEL login is not configured correctly.') } }} disabled={zitadelBusy}>{zitadelBusy ? 'Opening secure sign-in…' : 'Continue with Synexis ID'} <ArrowRight size={16}/></button><div className="auth-foot"><ShieldCheck size={15}/> ZITADEL · Secure server-side session</div></div></div>
+  if (isZitadelConfigured && workspaceAuthState !== 'sign-in') return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p>{workspaceAuthState === 'checking-access' && <><h1>Checking workspace access…</h1><p className="muted">Your identity is signed in. We are checking its organization membership.</p></>}{workspaceAuthState === 'access-pending' && <><h1>Access pending</h1><p className="muted">You are signed in as {zitadelSession?.user?.email || zitadelSession?.user?.displayName || 'a verified Synexis identity'}, but no active Workspace Hub membership is provisioned for this identity. Ask an organization administrator to provision your access.</p><div className="auth-foot"><ShieldCheck size={15}/> No company records are available until access is approved.</div></>}{workspaceAuthState === 'workspace-connected' && <><h1>Identity verified</h1><p className="muted">Your sign-in is valid and your organization membership is active.</p><div className="oidc-session-note">The Workspace Hub business modules have not yet been migrated to the shared API. No browser preview records are being shown as company data.{zitadelAccess?.memberships?.map(membership => <p key={membership.organizationId || membership.organization_id}>{membership.organizationName || membership.organization_name} · {membership.role || membership.membership_role}</p>)}</div></>}{workspaceAuthState === 'access-error' && <><h1>Workspace access unavailable</h1><p className="muted">We could not check your organization membership. Please retry or contact an administrator.</p>{zitadelError && <div className="inline-error" role="alert">{zitadelError}</div>}</>}<button type="button" className="button secondary zitadel-button" onClick={signOutZitadel} disabled={zitadelBusy}>{zitadelBusy ? 'Signing out…' : 'Sign out'} <LogOut size={16}/></button></div></div>
+  if (!isZitadelConfigured && !isSupabaseConfigured && !previewMode) return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Sign-in is not configured</h1><p className="muted">This production site cannot load a shared workspace until its authentication service is configured. Browser preview data is disabled.</p></div></div>
   if ((isSupabaseConfigured && !session) || (isZitadelConfigured && !zitadelSession)) return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Welcome back to Synexis.</h1><p className="muted">Sign in to continue to your company's operations hub.</p>{authError && <div className="inline-error">{authError}</div>}{zitadelError && <div className="inline-error">{zitadelError}</div>}{isSupabaseConfigured && <form onSubmit={signIn}><label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required /></label><Button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16}/></Button></form>}{isZitadelConfigured && <><button type="button" className="button secondary zitadel-button" onClick={() => { try { beginZitadelLogin() } catch { setZitadelError('ZITADEL login is not configured correctly.') } }} disabled={zitadelBusy}>Continue with Synexis ID</button><div className="auth-foot"><ShieldCheck size={15}/> ZITADEL login · Secure server-side session</div></>}{zitadelSession && <div className="oidc-session-note">ZITADEL session restored. Workspace data still uses the existing Supabase integration until the API data migration is complete.<button type="button" onClick={signOutZitadel} disabled={zitadelBusy}>Sign out of ZITADEL</button></div>}</div></div>
 
-  const demo = !isSupabaseConfigured
+  const demo = previewMode
   const pageTitle = currentNav.label
   return <div className="app-shell">
     <aside className={'sidebar ' + (mobileNav ? 'sidebar-open' : '')}>

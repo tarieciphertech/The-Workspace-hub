@@ -97,11 +97,11 @@ async function initiate(flow) {
   return { res, txnCookie, authUrl, transactionId };
 }
 
-async function callback(flow, txnCookie, state) {
+async function callback(flow, txnCookie, state, extraQuery = {}) {
   const res = response();
   await flow.callback({
     headers: { cookie: `__Host-workspace-oidc-txn=${encodeURIComponent(txnCookie)}` },
-    query: { code: 'test-auth-code', state }
+    query: { ...extraQuery, ...(extraQuery.error ? {} : { code: 'test-auth-code' }), state }
   }, res);
   return res;
 }
@@ -167,6 +167,19 @@ test('rejects missing or mismatched state and consumes the transaction', async (
   assert.deepEqual(res.body, { error: 'invalid_oidc_state' });
   assert.equal(await store.get('transaction', transactionId), null);
   assert.equal(mock.requests.some((request) => request.url.endsWith('/oauth/v2/token')), false);
+});
+
+test('returns a validated cancellation to the fixed frontend origin and consumes its OIDC transaction', async () => {
+  const store = makeStore(Date.now);
+  const mock = fakeFetch();
+  const flow = createOidcFlow({ config: config(), store, fetchImpl: mock.fetch, keySet });
+  const { txnCookie, transactionId } = await initiate(flow);
+  const transaction = await store.get('transaction', transactionId);
+  const res = await callback(flow, txnCookie, transaction.state, { error: 'access_denied' });
+  assert.equal(res.code, 303);
+  assert.equal(res.location, `${appOrigin}/?auth_error=cancelled`);
+  assert.equal(await store.get('transaction', transactionId), null);
+  assert.equal(mock.requests.some((request) => request.url === `${issuer}/oauth/v2/token`), false);
 });
 
 test('rejects an ID token with an invalid nonce', async () => {

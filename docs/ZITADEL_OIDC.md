@@ -18,6 +18,10 @@ https://workspace.synexistech.co.zw/
 
 The callback returns a successful login to the frontend root. GitHub Pages directly serves `/`, and the callback itself terminates on the Node API, so it does not depend on Pages SPA deep-link fallback behavior.
 
+The API root `GET /` intentionally returns JSON endpoint metadata; it does not redirect to the frontend or initiate authentication. Nginx proxies the API hostname to the API service. Users start authentication from the frontend's explicit Sign in action, which navigates to `/auth/login`.
+
+When `VITE_API_BASE_URL` is configured, the frontend uses ZITADEL as its sole sign-in path and restores the opaque API session before checking `GET /v1/me`. It does not require a parallel Supabase login. An identity without a provisioned membership receives an access-pending screen. A valid membership currently receives a notice that business modules have not migrated; the frontend does not render local preview records as shared company data. Browser-local preview mode is restricted to development builds with no configured authentication provider.
+
 ## Flow and session security
 
 - The browser navigates to `GET /auth/login`; the API fetches the ZITADEL discovery document and builds an Authorization Code request with `state`, `nonce`, and an S256 PKCE challenge.
@@ -86,6 +90,7 @@ The existing Supabase authentication and data code remains present and unchanged
 cd api
 npm test
 cd ..
+npm test
 npm run build
 ```
 
