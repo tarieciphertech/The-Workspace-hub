@@ -83,3 +83,13 @@ jobs:
           pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
           docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
             -f - < api/migrations/003_business_operations.test.sql
+      - name: Apply additive workflow, finance, governance, and notification migration
+        run: |
+          pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
+          docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
+            -f - < api/migrations/004_workspace_workflows.sql
+      - name: Verify workflow persistence, isolation, permissions, notifications, and audit
+        run: |
+          pg_container="$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -n 1)"
+          docker exec -i "$pg_container" psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
+            -f - < api/migrations/004_workspace_workflows.test.sql

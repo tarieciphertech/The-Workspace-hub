@@ -3,7 +3,7 @@ import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, BriefcaseBusiness,
   Building2, CalendarClock, CheckCircle2, ChevronDown, CircleHelp, ClipboardCheck,
   DollarSign, FileCheck2, FolderKanban, LayoutDashboard, ListTodo, LogOut, Menu, Plus,
-  Search, Settings2, ShieldCheck, Target, Users, X, Zap, ClipboardList, History
+  Search, Settings2, ShieldCheck, Target, Users, X, Zap, ClipboardList, History, MessageSquare
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { beginZitadelLogin, beginZitadelLogout, getWorkspaceAccess, getWorkspaceApi, getZitadelSession, isZitadelConfigured } from './lib/zitadel'
@@ -18,6 +18,7 @@ const NAV = [
   { id: 'qa', label: 'Quality assurance', icon: ClipboardCheck, group: 'DELIVERY' },
   { id: 'decisions', label: 'Decisions', icon: FileCheck2, group: 'MANAGEMENT' },
   { id: 'governance', label: 'Approvals & audit', icon: ShieldCheck, group: 'MANAGEMENT' },
+  { id: 'administration', label: 'Administration', icon: Settings2, group: 'MANAGEMENT' },
 ]
 const DEMO_TASKS = [
   { id: 'd1', title: 'Prepare school systems marketing plan', department: 'Growth & marketing', priority: 'high', status: 'in_progress', due_date: '2026-10-22', owner_name: 'Shelton' },
@@ -72,6 +73,9 @@ export default function App() {
   const [financeEntries, setFinanceEntries] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-finance', []) : [])
   const [approvalRequests, setApprovalRequests] = useState(() => previewMode ? readPreviewRecords('workspace-hub-preview-approvals', []) : [])
   const [auditEvents, setAuditEvents] = useState([])
+  const [dashboardData, setDashboardData] = useState(null)
+  const [members, setMembers] = useState([])
+  const [invitations, setInvitations] = useState([])
   const [assignees, setAssignees] = useState([])
   const [financeAuthorized, setFinanceAuthorized] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -154,7 +158,7 @@ export default function App() {
 
   async function loadWorkspace() {
     setLoadError('')
-    setTasks([]); setLeads([]); setProjects([]); setDefects([]); setDecisions([]); setFinanceEntries([]); setApprovalRequests([]); setAuditEvents([])
+    setTasks([]); setLeads([]); setProjects([]); setDefects([]); setDecisions([]); setFinanceEntries([]); setApprovalRequests([]); setAuditEvents([]); setDashboardData(null)
     const { data: member, error: memberError } = await supabase
       .from('organization_members')
       .select('id, organization_id, full_name, role, organizations(id, name, status)')
@@ -192,6 +196,8 @@ export default function App() {
     setLoadError('')
     try {
       const api = getWorkspaceApi()
+      try { const org = await api.getOrganization(organizationId); setOrganization(current => ({ ...current, ...org.organization, name: org.organization.display_name })) } catch {}
+      const dashboardPromise = api.getDashboard(organizationId).catch(() => null)
       const results = await Promise.allSettled([
         api.listResource(organizationId, 'projects'),
         api.listResource(organizationId, 'tasks'),
@@ -214,10 +220,21 @@ export default function App() {
       const opportunityRows = (opportunityResult.data || []).map(row => ({ ...row, organization: row.organization_name, owner_name: names.get(row.owner_subject) || '' }))
       setProjects(projectRows); setTasks(taskRows); setLeads(opportunityRows)
       setFinanceEntries(financeResult.data || []); setAssignees(assigneeResult.assignees || [])
-      if (['organization_admin'].includes(zitadelAccess?.memberships?.find(item => item.organizationId === organizationId)?.role)) {
-        try { setAuditEvents((await api.getAuditEvents(organizationId)).events || []) } catch { setAuditEvents([]) }
+      setDashboardData(await dashboardPromise)
+      const role = zitadelAccess?.memberships?.find(item => item.organizationId === organizationId)?.role
+      const [decisionResponse, approvalResponse] = await Promise.allSettled([
+        api.listResource(organizationId, 'decisions'),
+        api.listApprovals(organizationId, { mine: !['organization_admin','manager'].includes(role) })
+      ])
+      setDecisions(decisionResponse.status === 'fulfilled' ? decisionResponse.value.data || [] : [])
+      setApprovalRequests(approvalResponse.status === 'fulfilled' ? approvalResponse.value.requests || [] : [])
+      if (role === 'organization_admin') {
+        try { setAuditEvents(((await api.getAuditEvents(organizationId)).events || []).map(event => ({ ...event, table_name: event.resource_type || 'organization', record_id: event.resource_id, occurred_at: event.occurred_at }))) } catch { setAuditEvents([]) }
+        const [memberResult, invitationResult] = await Promise.allSettled([api.listMembers(organizationId), api.listInvitations(organizationId)])
+        setMembers(memberResult.status === 'fulfilled' ? memberResult.value.members || [] : [])
+        setInvitations(invitationResult.status === 'fulfilled' ? invitationResult.value.invitations || [] : [])
       } else setAuditEvents([])
-      setDefects([]); setDecisions([]); setApprovalRequests([])
+      setDefects([])
     } catch (error) {
       setLoadError(error.status === 403 ? 'Your role does not have permission to load one or more workspace modules.' : 'Workspace records could not be loaded. Retry after the API is available.')
     }
@@ -334,6 +351,14 @@ export default function App() {
     }
   }
 
+  async function convertOpportunity(record) {
+    try {
+      const result = await getWorkspaceApi().convertOpportunity(organization.id, record.id, record.version)
+      setLeads(current=>current.map(row=>row.id===record.id?{...row,stage:'won',converted_project_id:result.projectId}:row))
+      setNotice(result.alreadyConverted?'This opportunity is already linked to its project.':'Opportunity converted to a project.')
+    } catch (error) { setLoadError(error.status===403?'Your role cannot create projects from opportunities.':'Opportunity conversion was not completed.') }
+  }
+
   useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-tasks', JSON.stringify(tasks)) } catch {} } }, [previewMode, tasks])
   useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-leads', JSON.stringify(leads)) } catch {} } }, [previewMode, leads])
   useEffect(() => { if (previewMode) { try { window.localStorage.setItem('workspace-hub-preview-projects', JSON.stringify(projects)) } catch {} } }, [previewMode, projects])
@@ -347,7 +372,7 @@ export default function App() {
   const openLeads = leads.filter(lead => !['won', 'lost'].includes(lead.stage))
   const followUps = openLeads.filter(lead => lead.next_follow_up && lead.next_follow_up <= new Date().toISOString().slice(0, 10))
   const openDefects = defects.filter(defect => !['closed', 'wont_fix'].includes(defect.status))
-  const visibleNav = isZitadelConfigured ? NAV.filter(item => ['overview', 'tasks', 'growth', 'finance', 'projects'].includes(item.id)) : NAV
+  const visibleNav = isZitadelConfigured ? NAV.filter(item => ['overview', 'tasks', 'growth', 'finance', 'projects', 'decisions', 'governance', ...(userProfile?.role === 'organization_admin' ? ['administration'] : [])].includes(item.id)) : NAV
   const currentNav = visibleNav.find(item => item.id === active) || visibleNav[0]
   const filteredTasks = useMemo(() => tasks.filter(task => [task.title, task.department, task.priority, task.status, task.owner_name].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase())), [tasks, search])
 
@@ -380,14 +405,15 @@ export default function App() {
         {loadError && <div className="notice error-notice"><span>{loadError}</span><button onClick={() => setLoadError('')}><X size={15}/></button></div>}
         {notice && <div className="notice"><CheckCircle2 size={16}/><span>{notice}</span><button onClick={() => setNotice('')}><X size={15}/></button></div>}
         {demo && <div className="preview-banner"><Zap size={16}/><div><strong>You're viewing a working preview</strong><span>Preview records stay in this browser only. They are not shared with partners; connect your separate company account later for secure shared data.</span></div><button onClick={() => setNotice('Shared sign-in and multi-device records will be enabled after the new company’s separate database account is connected.')}>Setup guide <ArrowRight size={14}/></button></div>}
-        {active === 'overview' && <Overview tasks={tasks} activeTasks={activeTasks} overdue={overdue} openLeads={openLeads} followUps={followUps} projects={projects} openDefects={openDefects} decisions={decisions} onCreate={openCreate} onNavigate={setActive} onTaskStatus={changeTaskStatus} showLegacyModules={!isZitadelConfigured}/>}
-        {active === 'tasks' && <TasksPage tasks={filteredTasks} search={search} setSearch={setSearch} onCreate={() => openCreate('task')} onStatus={changeTaskStatus}/>}
-        {active === 'growth' && <GrowthPage leads={leads} onCreate={() => openCreate('lead')} onStage={(record, stage) => updateBusinessRecord('opportunities', record, { stage }, setLeads)} />}
+        {active === 'overview' && <Overview tasks={tasks} activeTasks={activeTasks} overdue={overdue} openLeads={openLeads} followUps={followUps} projects={projects} dashboardData={dashboardData} openDefects={openDefects} decisions={decisions} onCreate={openCreate} onNavigate={setActive} onTaskStatus={changeTaskStatus} showLegacyModules={!isZitadelConfigured}/>}
+        {active === 'tasks' && <TasksPage tasks={filteredTasks} search={search} setSearch={setSearch} organizationId={organization?.id} onCreate={() => openCreate('task')} onStatus={changeTaskStatus}/>}
+        {active === 'growth' && <GrowthPage leads={leads} onCreate={() => openCreate('lead')} onConvert={convertOpportunity} onStage={(record, stage) => updateBusinessRecord('opportunities', record, { stage }, setLeads)} />}
         {active === 'finance' && <FinancePage entries={financeEntries} onCreate={() => openCreate('finance')} onStatus={(record, status) => updateBusinessRecord('finance', record, { status }, setFinanceEntries)} canManage={['organization_admin','finance_manager'].includes(userProfile?.role)} authorized={financeAuthorized} />}
-        {active === 'projects' && <ProjectsPage projects={projects} onCreate={() => openCreate('project')} onStatus={(record, status) => updateBusinessRecord('projects', record, { status }, setProjects)} />}
+        {active === 'projects' && <ProjectsPage projects={projects} organizationId={organization?.id} onCreate={() => openCreate('project')} onStatus={(record, status) => updateBusinessRecord('projects', record, { status }, setProjects)} />}
         {active === 'qa' && <QaPage defects={defects} onCreate={() => openCreate('defect')} />}
         {active === 'decisions' && <DecisionsPage decisions={decisions} onCreate={() => openCreate('decision')} />}
-        {active === 'governance' && <GovernancePage requests={approvalRequests} events={auditEvents} role={userProfile?.role || 'preview'} currentUserId={session?.user?.id} onRefresh={loadWorkspace} onRequests={setApprovalRequests} onNotice={setNotice} onError={setLoadError} organization={organization} session={session} />}
+        {active === 'governance' && <GovernancePage requests={approvalRequests} events={auditEvents} role={userProfile?.role || 'preview'} currentUserId={session?.user?.id} onRefresh={() => organization?.id ? loadZitadelWorkspace(organization.id) : loadWorkspace()} onRequests={setApprovalRequests} onNotice={setNotice} onError={setLoadError} organization={organization} session={session} />}
+        {active === 'administration' && <AdministrationPage organization={organization} members={members} invitations={invitations} onMembers={setMembers} onInvitations={setInvitations} onOrganization={setOrganization} onError={setLoadError} onNotice={setNotice}/>}
       </div>
       <footer className="app-footer"><span>Synexis Technologies <span className="footer-dot">•</span> Beyond the Expected.</span><span>{demo ? 'Browser-local preview · Not shared' : organization?.name || 'Workspace'} <span className="footer-dot">•</span> <ShieldCheck size={13}/> Private workspace</span></footer>
     </main>
@@ -405,11 +431,15 @@ export default function App() {
 }
 
 function PageHeader({ eyebrow, title, subtitle, action }) { return <div className="page-header"><div><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><p className="muted">{subtitle}</p></div>{action}</div> }
-function Overview({ tasks, activeTasks, overdue, openLeads, followUps, projects, openDefects, decisions, onCreate, onNavigate, onTaskStatus, showLegacyModules }) {
+function Overview({ tasks, activeTasks, overdue, openLeads, followUps, projects, dashboardData, openDefects, decisions, onCreate, onNavigate, onTaskStatus, showLegacyModules }) {
   const recent = activeTasks.slice(0, 4)
+  const projectCount = dashboardData?.projects?.active ?? projects.filter(project => !['done','completed','archived','cancelled'].includes(project.status)).length
+  const taskCount = dashboardData?.tasks?.open ?? activeTasks.length
+  const overdueCount = dashboardData?.tasks?.overdue ?? overdue.length
+  const opportunityCount = dashboardData?.opportunities?.filter(item => !['won','lost'].includes(item.stage)).reduce((sum,item) => sum + item.count, 0) ?? openLeads.length
   return <><PageHeader eyebrow="COMPANY PULSE" title="Good work starts with visibility." subtitle="Your shared view of priorities, delivery and the next actions that move the business forward." action={<Button onClick={() => onCreate('task')}><Plus size={16}/> New task</Button>}/>
     <section className="synexis-hero"><div className="hero-orbit hero-orbit-one"/><div className="hero-orbit hero-orbit-two"/><div className="hero-copy"><span className="hero-kicker"><span className="hero-kicker-dot"/> THE NEXT CHAPTER STARTS HERE</span><h2>Beyond the expected<span>.</span></h2><p>One team. Many possibilities. Turn ideas into momentum with a shared view of what matters next.</p><div className="hero-actions"><button className="hero-action-primary" onClick={() => onCreate('task')}><Plus size={15}/> Create a task</button><button className="hero-action-secondary" onClick={() => onNavigate('growth')}>Explore opportunities <ArrowRight size={15}/></button></div></div><div className="hero-emblem"><img src="/Synexis%20Logo%20Extraction(2).png" alt="" /></div><div className="hero-footnote"><span>01 / ALIGN</span><i/><span>02 / BUILD</span><i/><span>03 / GROW</span></div></section>
-    <div className="stats-grid"><Stat label="Open tasks" value={activeTasks.length} note={overdue.length ? overdue.length + ' overdue' : 'No overdue tasks'} icon={ListTodo} trend={overdue.length ? 'down' : 'up'}/><Stat label="Active opportunities" value={openLeads.length} note={followUps.length ? followUps.length + ' follow-ups due' : 'Pipeline being built'} icon={Target}/><Stat label="Active projects" value={projects.filter(project => !['done','completed'].includes(project.status)).length} note="Across business lines" icon={FolderKanban}/>{showLegacyModules && <Stat label="Open QA defects" value={openDefects.length} note="Track fixes and retests" icon={ShieldCheck}/> }</div>
+    <div className="stats-grid"><Stat label="Open tasks" value={taskCount} note={overdueCount ? overdueCount + ' overdue' : 'No overdue tasks'} icon={ListTodo} trend={overdueCount ? 'down' : 'up'}/><Stat label="Active opportunities" value={opportunityCount} note={followUps.length ? followUps.length + ' follow-ups due' : 'Pipeline being built'} icon={Target}/><Stat label="Active projects" value={projectCount} note="Across business lines" icon={FolderKanban}/>{showLegacyModules && <Stat label="Open QA defects" value={openDefects.length} note="Track fixes and retests" icon={ShieldCheck}/> }</div>
     <div className="content-grid"><section className="panel task-panel"><div className="panel-heading"><div><p className="eyebrow">EXECUTION</p><h2>Priority work</h2></div><button className="text-action" onClick={() => onNavigate('tasks')}>View all <ArrowRight size={14}/></button></div>{recent.length ? <div className="task-list">{recent.map(task => <TaskRow key={task.id} task={task} onStatus={onTaskStatus}/>)}</div> : <Empty title="No active tasks" text="Create a task to start coordinating work."/>}</section>
     <section className="panel pulse-panel"><div className="panel-heading"><div><p className="eyebrow">ATTENTION NEEDED</p><h2>Keep an eye on</h2></div><span className="live-indicator"><i/> Live view</span></div><AttentionRow icon={CalendarClock} title="Overdue work" detail={overdue.length ? overdue.length + ' tasks need attention' : 'Nothing overdue right now'} tone={overdue.length ? 'warning' : 'success'}/><AttentionRow icon={Target} title="Follow-ups" detail={followUps.length ? followUps.length + ' opportunities due' : 'No follow-ups due today'} tone={followUps.length ? 'warning' : 'neutral'}/>{showLegacyModules && <><AttentionRow icon={ClipboardCheck} title="QA & testing" detail={openDefects.length ? openDefects.length + ' defects still open' : 'No defects logged'} tone={openDefects.length ? 'warning' : 'success'}/><AttentionRow icon={FileCheck2} title="Partner decisions" detail={decisions.filter(decision => decision.status === 'open').length + ' decisions awaiting closure'} tone="neutral"/></>}</section></div>
     <div className="lower-grid"><section className="panel"><div className="panel-heading"><div><p className="eyebrow">PIPELINE</p><h2>Growth opportunities</h2></div><button className="text-action" onClick={() => onNavigate('growth')}>Open pipeline <ArrowRight size={14}/></button></div>{openLeads.slice(0,3).map(lead => <div className="compact-row" key={lead.id}><div className="row-mark"><Target size={15}/></div><div className="row-main"><strong>{lead.organization || lead.title}</strong><span>{lead.segment || 'General'} · Follow-up {shortDate(lead.next_follow_up)}</span></div><Badge tone={lead.stage === 'won' ? 'success' : 'neutral'}>{titleCase(lead.stage)}</Badge></div>)}{!openLeads.length && <Empty title="Pipeline is ready" text="Add your first opportunity."/>}</section>
@@ -417,9 +447,18 @@ function Overview({ tasks, activeTasks, overdue, openLeads, followUps, projects,
   </>
 }
 function AttentionRow({ icon: Icon, title, detail, tone }) { return <div className="attention-row"><div className={'attention-icon ' + tone}><Icon size={17}/></div><div><strong>{title}</strong><span>{detail}</span></div><ArrowRight size={15} className="attention-arrow"/></div> }
-function TaskRow({ task, onStatus }) { return <div className="task-row"><button className={'task-check ' + (task.status === 'done' ? 'checked' : '')} onClick={() => onStatus(task, task.status === 'done' ? 'todo' : 'done')} aria-label="Toggle task completion">{task.status === 'done' && <CheckCircle2 size={15}/>}</button><div className="task-main"><strong>{task.title}</strong><span>{task.department || 'General'} · {task.owner_name || 'Owner unassigned'}</span></div><Badge tone={task.priority === 'urgent' || task.priority === 'high' ? 'warning' : 'neutral'}>{task.priority || 'medium'}</Badge><span className="task-date">{shortDate(task.due_date)}</span></div> }
-function TasksPage({ tasks, search, setSearch, onCreate, onStatus }) { return <><PageHeader eyebrow="EXECUTION & ACCOUNTABILITY" title="Tasks & workflow" subtitle="Every task has a clear owner, priority, status and next deadline." action={<Button onClick={onCreate}><Plus size={16}/> New task</Button>}/><section className="panel"><div className="list-toolbar"><div className="search-field"><Search size={16}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search tasks, teams or status"/></div><span className="muted small-text">{tasks.length} tasks</span></div>{tasks.length ? <div className="task-list">{tasks.map(task => <TaskRow key={task.id} task={task} onStatus={onStatus}/>)}</div> : <Empty title="No matching tasks" text="Try another search or create a task."/>}</section></> }
-function GrowthPage({ leads, onCreate, onStage }) { return <><PageHeader eyebrow="MARKETING & SALES" title="Growth pipeline" subtitle="Track leads from first contact to proposal, conversion and follow-up." action={<Button onClick={onCreate}><Plus size={16}/> Add opportunity</Button>}/><div className="stats-grid three"><Stat label="Total opportunities" value={leads.length} note="Across business lines" icon={Target}/><Stat label="In progress" value={leads.filter(item => !['won','lost'].includes(item.stage)).length} note="Open pipeline" icon={Activity}/><Stat label="Follow-ups due" value={leads.filter(item => item.next_follow_up && item.next_follow_up <= new Date().toISOString().slice(0,10) && !['won','lost'].includes(item.stage)).length} note="Next action needed" icon={CalendarClock}/></div><section className="panel"><div className="panel-heading"><div><p className="eyebrow">OPPORTUNITY REGISTER</p><h2>Prospects & partnerships</h2></div></div>{leads.length ? <div className="table-wrap"><table><thead><tr><th>Opportunity</th><th>Business line</th><th>Stage</th><th>Owner</th><th>Next follow-up</th><th>Contact / context</th></tr></thead><tbody>{leads.map(lead => <tr key={lead.id}><td><strong>{lead.organization || lead.title}</strong></td><td>{lead.segment || 'General'}</td><td><select aria-label={`Stage for ${lead.organization_name}`} value={lead.stage} onChange={event => onStage(lead, event.target.value)}>{['new','contacted','meeting_booked','proposal_sent','won','lost'].map(value => <option value={value} key={value}>{titleCase(value)}</option>)}</select></td><td>{lead.owner_name || 'Unassigned'}</td><td>{shortDate(lead.next_follow_up)}</td><td>{lead.contact_name || lead.notes || '—'}</td></tr>)}</tbody></table></div> : <Empty title="Start building the pipeline" text="Add school-system prospects, QA clients, partnerships or other business opportunities."/>}</section></> }
+function TaskRow({ task, onStatus, organizationId }) {
+  const [showComments, setShowComments] = useState(false)
+  return <><div className="task-row"><button className={'task-check ' + (task.status === 'done' ? 'checked' : '')} onClick={() => onStatus(task, task.status === 'done' ? 'todo' : 'done')} aria-label="Toggle task completion">{task.status === 'done' && <CheckCircle2 size={15}/>}</button><div className="task-main"><strong>{task.title}</strong><span>{task.department || 'General'} · {task.owner_name || 'Owner unassigned'}</span></div><Badge tone={task.priority === 'urgent' || task.priority === 'high' ? 'warning' : 'neutral'}>{task.priority || 'medium'}</Badge><span className="task-date">{shortDate(task.due_date)}</span>{isZitadelConfigured && organizationId && <button className="icon-button" aria-label="Show task comments" onClick={() => setShowComments(value => !value)}><MessageSquare size={15}/></button>}</div>{showComments && <TaskComments organizationId={organizationId} task={task}/>}</>
+}
+function TaskComments({ organizationId, task }) {
+  const [comments,setComments]=useState([]); const [body,setBody]=useState(''); const [error,setError]=useState('')
+  useEffect(()=>{let alive=true;getWorkspaceApi().getTaskComments(organizationId,task.id).then(result=>{if(alive)setComments(result.comments||[])}).catch(()=>{if(alive)setError('Comments could not be loaded.')});return()=>{alive=false}},[organizationId,task.id])
+  async function submit(event){event.preventDefault();if(!body.trim())return;try{const result=await getWorkspaceApi().addTaskComment(organizationId,task.id,body.trim());setComments(current=>[...current,result.comment]);setBody('');setError('')}catch{setError('Your comment was not saved.')}}
+  return <section className="panel task-comments"><strong>Task comments</strong>{comments.map(comment=><p key={comment.id}>{comment.body}</p>)}<form onSubmit={submit}><input value={body} onChange={event=>setBody(event.target.value)} maxLength="5000" placeholder="Add a comment"/><Button type="submit" disabled={!body.trim()}>Post</Button></form>{error&&<span className="inline-error">{error}</span>}</section>
+}
+function TasksPage({ tasks, search, setSearch, onCreate, onStatus, organizationId }) { return <><PageHeader eyebrow="EXECUTION & ACCOUNTABILITY" title="Tasks & workflow" subtitle="Every task has a clear owner, priority, status and next deadline." action={<Button onClick={onCreate}><Plus size={16}/> New task</Button>}/><section className="panel"><div className="list-toolbar"><div className="search-field"><Search size={16}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search tasks, teams or status"/></div><span className="muted small-text">{tasks.length} tasks</span></div>{tasks.length ? <div className="task-list">{tasks.map(task => <TaskRow key={task.id} task={task} onStatus={onStatus} organizationId={organizationId}/>)}</div> : <Empty title="No matching tasks" text="Try another search or create a task."/>}</section></> }
+function GrowthPage({ leads, onCreate, onStage, onConvert }) { return <><PageHeader eyebrow="MARKETING & SALES" title="Growth pipeline" subtitle="Track leads from first contact to proposal, conversion and follow-up." action={<Button onClick={onCreate}><Plus size={16}/> Add opportunity</Button>}/><div className="stats-grid three"><Stat label="Total opportunities" value={leads.length} note="Across business lines" icon={Target}/><Stat label="In progress" value={leads.filter(item => !['won','lost'].includes(item.stage)).length} note="Open pipeline" icon={Activity}/><Stat label="Follow-ups due" value={leads.filter(item => item.next_follow_up && item.next_follow_up <= new Date().toISOString().slice(0,10) && !['won','lost'].includes(item.stage)).length} note="Next action needed" icon={CalendarClock}/></div><section className="panel"><div className="panel-heading"><div><p className="eyebrow">OPPORTUNITY REGISTER</p><h2>Prospects & partnerships</h2></div></div>{leads.length ? <div className="table-wrap"><table><thead><tr><th>Opportunity</th><th>Business line</th><th>Stage</th><th>Owner</th><th>Next follow-up</th><th>Contact / context</th><th>Project</th></tr></thead><tbody>{leads.map(lead => <tr key={lead.id}><td><strong>{lead.organization || lead.title}</strong></td><td>{lead.segment || 'General'}</td><td><select aria-label={`Stage for ${lead.organization_name}`} value={lead.stage} onChange={event => onStage(lead, event.target.value)}>{['new','contacted','meeting_booked','proposal_sent','won','lost'].map(value => <option value={value} key={value}>{titleCase(value)}</option>)}</select></td><td>{lead.owner_name || 'Unassigned'}</td><td>{shortDate(lead.next_follow_up)}</td><td>{lead.contact_name || lead.notes || '—'}</td><td>{lead.converted_project_id || (lead.stage==='won'?<Button variant="secondary" onClick={()=>onConvert(lead)}>Convert</Button>:'—')}</td></tr>)}</tbody></table></div> : <Empty title="Start building the pipeline" text="Add school-system prospects, QA clients, partnerships or other business opportunities."/>}</section></> }
 function FinancePage({ entries, onCreate, onStatus, canManage = true, authorized = true }) {
   if (!authorized) return <><PageHeader eyebrow="FINANCE & CONTROL" title="Finance overview" subtitle="Financial records are restricted to finance-authorized organization roles."/><div className="panel"><Empty title="Finance access required" text="Ask an organization administrator to assign the Finance Viewer or Finance Manager role."/></div></>
   const amountCents = amount => {
@@ -454,9 +493,31 @@ function FinancePage({ entries, onCreate, onStatus, canManage = true, authorized
     <p className="muted small-text finance-footnote">Planning view only, not an accounting ledger or tax report. Profitability is an indicative cash-basis calculation from records marked paid.</p>
   </>
 }
-function ProjectsPage({ projects, onCreate, onStatus }) { return <><PageHeader eyebrow="DELIVERY MANAGEMENT" title="Projects" subtitle="Group related work into initiatives, milestones and measurable outcomes." action={<Button onClick={onCreate}><Plus size={16}/> New project</Button>}/><div className="project-cards">{projects.map(project => <div className="panel project-card" key={project.id}><div className="project-card-icon"><BriefcaseBusiness size={19}/></div><select aria-label={`Status for ${project.title}`} value={project.status} onChange={event => onStatus(project, event.target.value)}>{['planning','in_progress','blocked','done','cancelled','archived'].map(value => <option key={value} value={value}>{titleCase(value)}</option>)}</select><h3>{project.title}</h3><p>{project.description || 'A shared initiative tracked by the company partners.'}</p><div className="project-card-meta"><span><Users size={14}/> {project.owner_name || 'Owner to be assigned'}</span><span><CalendarClock size={14}/> {shortDate(project.due_date)}</span></div><div className="progress-track"><span style={{ width: Math.max(0, Math.min(100, Number(project.progress || 0))) + '%' }}/></div><small>{Number(project.progress || 0)}% complete</small></div>)}{!projects.length && <div className="panel"><Empty title="Your project space is ready" text="Create your first project to coordinate milestones and delivery." /></div>}</div></> }
+function ProjectsPage({ projects, organizationId, onCreate, onStatus }) { return <><PageHeader eyebrow="DELIVERY MANAGEMENT" title="Projects" subtitle="Group related work into initiatives, milestones and measurable outcomes." action={<Button onClick={onCreate}><Plus size={16}/> New project</Button>}/><div className="project-cards">{projects.map(project => <div className="panel project-card" key={project.id}><div className="project-card-icon"><BriefcaseBusiness size={19}/></div><select aria-label={`Status for ${project.title}`} value={project.status} onChange={event => onStatus(project, event.target.value)}>{['planning','in_progress','blocked','done','cancelled','archived'].map(value => <option key={value} value={value}>{titleCase(value)}</option>)}</select><h3>{project.title}</h3><p>{project.description || 'A shared initiative tracked by the company partners.'}</p><div className="project-card-meta"><span><Users size={14}/> {project.owner_name || 'Owner to be assigned'}</span><span><CalendarClock size={14}/> {shortDate(project.due_date)}</span></div><div className="progress-track"><span style={{ width: Math.max(0, Math.min(100, Number(project.progress || 0))) + '%' }}/></div><small>{Number(project.progress || 0)}% complete</small>{organizationId&&<ProjectWorkflow organizationId={organizationId} project={project}/>}</div>)}{!projects.length && <div className="panel"><Empty title="Your project space is ready" text="Create your first project to coordinate milestones and delivery." /></div>}</div></> }
+function ProjectWorkflow({organizationId,project}) {
+  const [milestones,setMilestones]=useState([]);const [comments,setComments]=useState([]);const [milestoneTitle,setMilestoneTitle]=useState('');const [comment,setComment]=useState('');const [error,setError]=useState('')
+  useEffect(()=>{let active=true;Promise.all([getWorkspaceApi().getMilestones(organizationId,project.id),getWorkspaceApi().getProjectComments(organizationId,project.id)]).then(([m,c])=>{if(active){setMilestones(m.milestones||[]);setComments(c.comments||[])}}).catch(()=>{if(active)setError('Project workflow records could not be loaded.')});return()=>{active=false}},[organizationId,project.id])
+  async function addMilestone(event){event.preventDefault();if(!milestoneTitle.trim())return;try{const result=await getWorkspaceApi().createMilestone(organizationId,project.id,{title:milestoneTitle.trim()});setMilestones(rows=>[...rows,result.milestone]);setMilestoneTitle('')}catch{setError('Milestone was not saved.')}}
+  async function addComment(event){event.preventDefault();if(!comment.trim())return;try{const result=await getWorkspaceApi().addProjectComment(organizationId,project.id,comment.trim());setComments(rows=>[...rows,result.comment]);setComment('')}catch{setError('Comment was not saved.')}}
+  return <details className="project-workflow"><summary>Milestones & discussion ({milestones.length} · {comments.length})</summary>{milestones.map(item=><div className="compact-row" key={item.id}><strong>{item.title}</strong><select value={item.status} onChange={async event=>{try{const result=await getWorkspaceApi().updateMilestone(organizationId,item.id,{status:event.target.value,version:item.version});setMilestones(rows=>rows.map(row=>row.id===item.id?result.milestone:row))}catch{setError('Milestone status was not saved.')}}}>{['open','in_progress','done','cancelled'].map(value=><option key={value} value={value}>{titleCase(value)}</option>)}</select></div>)}{comments.map(item=><p key={item.id}>{item.body}</p>)}<form onSubmit={addMilestone}><input value={milestoneTitle} onChange={event=>setMilestoneTitle(event.target.value)} maxLength="200" placeholder="Add milestone"/><Button type="submit" disabled={!milestoneTitle.trim()}>Add</Button></form><form onSubmit={addComment}><input value={comment} onChange={event=>setComment(event.target.value)} maxLength="5000" placeholder="Add project comment"/><Button type="submit" disabled={!comment.trim()}>Post</Button></form>{error&&<span className="inline-error">{error}</span>}</details>
+}
 function QaPage({ defects, onCreate }) { return <><PageHeader eyebrow="QUALITY ENGINEERING" title="Quality assurance" subtitle="Record defects, manage retesting and protect the quality of every delivery." action={<Button onClick={onCreate}><Plus size={16}/> Log defect</Button>}/><div className="stats-grid three"><Stat label="Open defects" value={defects.filter(item => !['closed','wont_fix'].includes(item.status)).length} note="Awaiting resolution" icon={ShieldCheck}/><Stat label="High / critical" value={defects.filter(item => ['high','critical'].includes(item.severity) && !['closed','wont_fix'].includes(item.status)).length} note="Prioritise these" icon={Activity}/><Stat label="Ready to retest" value={defects.filter(item => item.status === 'retest').length} note="Verification required" icon={ClipboardCheck}/></div><section className="panel"><div className="panel-heading"><div><p className="eyebrow">DEFECT REGISTER</p><h2>Issues & fixes</h2></div></div>{defects.length ? <div className="table-wrap"><table><thead><tr><th>Defect</th><th>Severity</th><th>Status</th><th>Owner</th><th>Description</th></tr></thead><tbody>{defects.map(item => <tr key={item.id}><td><strong>{item.title}</strong></td><td><Badge tone={['high','critical'].includes(item.severity) ? 'warning' : 'neutral'}>{titleCase(item.severity)}</Badge></td><td>{titleCase(item.status)}</td><td>{item.owner_name || 'Unassigned'}</td><td>{item.description || '—'}</td></tr>)}</tbody></table></div> : <Empty title="No defects logged" text="Log and track defects from testing through fix verification."/>}</section></> }
 function DecisionsPage({ decisions, onCreate }) { return <><PageHeader eyebrow="PARTNER GOVERNANCE" title="Decisions & approvals" subtitle="Record important decisions, owners and follow-through so agreements don't get lost in chats." action={<Button onClick={onCreate}><Plus size={16}/> Record decision</Button>}/><section className="panel">{decisions.length ? decisions.map(item => <div className="decision-row" key={item.id}><div className="decision-mark"><FileCheck2 size={17}/></div><div className="row-main"><strong>{item.title}</strong><span>{item.description || 'No decision notes yet'} · Owner {item.owner_name || 'Unassigned'} · Review {shortDate(item.due_date)}</span></div><Badge tone={item.status === 'approved' || item.status === 'closed' ? 'success' : 'neutral'}>{titleCase(item.status)}</Badge></div>) : <Empty title="Keep partner decisions documented" text="Record the decision, reasoning and follow-up date for important company choices."/>}</section></> }
+
+function AdministrationPage({ organization, members, invitations, onMembers, onInvitations, onOrganization, onError, onNotice }) {
+  const [displayName,setDisplayName]=useState(organization?.display_name || organization?.name || '')
+  const [email,setEmail]=useState(''); const [role,setRole]=useState('member'); const [saving,setSaving]=useState(false)
+  useEffect(()=>setDisplayName(organization?.display_name || organization?.name || ''),[organization?.display_name,organization?.name])
+  async function saveProfile(event){event.preventDefault();setSaving(true);try{const result=await getWorkspaceApi().updateOrganizationProfile(organization.id,displayName,organization.profile || {});onOrganization(current=>({...current,...result.organization,name:result.organization.display_name}));onNotice('Organization profile updated.')}catch{onError('Profile update was not authorized or could not be saved.')}finally{setSaving(false)}}
+  async function changeMember(member,patch){try{const result=await getWorkspaceApi().updateMember(organization.id,member.subject,patch);onMembers(current=>current.map(row=>row.subject===member.subject?{...row,...result.membership}:row));onNotice('Membership updated and recorded.')}catch{onError('Membership update was denied or could not be saved.')}}
+  async function invite(event){event.preventDefault();if(!email.trim())return;setSaving(true);try{const result=await getWorkspaceApi().createInvitation(organization.id,{email:email.trim(),role});onInvitations(current=>[result.invitation,...current]);setEmail('');onNotice('Invitation email sent.')}catch(error){onError(error.code==='email_delivery_not_configured'?'Invitation email is not configured on the API server.':'Invitation was not created or delivery failed.')}finally{setSaving(false)}}
+  async function revoke(invitation){try{await getWorkspaceApi().revokeInvitation(organization.id,invitation.id);onInvitations(current=>current.map(row=>row.id===invitation.id?{...row,revoked_at:new Date().toISOString()}:row));onNotice('Invitation revoked.')}catch{onError('Invitation could not be revoked.')}}
+  return <><PageHeader eyebrow="ORGANIZATION ADMINISTRATION" title="Administration" subtitle="Manage the organization profile, memberships, roles and invitations."/>
+    <section className="panel"><div className="panel-heading"><div><p className="eyebrow">PROFILE</p><h2>Organization profile</h2></div></div><form className="stack-form" onSubmit={saveProfile}><label>Organization name<input value={displayName} onChange={event=>setDisplayName(event.target.value)} maxLength="160" required/></label><Button type="submit" disabled={saving}>{saving?'Saving…':'Save profile'}</Button></form></section>
+    <section className="panel"><div className="panel-heading"><div><p className="eyebrow">MEMBERS</p><h2>Directory and roles</h2></div><Badge>{members.length}</Badge></div>{members.map(member=><div className="decision-row" key={member.issuer+member.subject}><div className="row-main"><strong>{member.display_name || member.subject}</strong><span>{member.verified_email || member.subject} · {titleCase(member.status)}</span></div><select aria-label={`Role for ${member.subject}`} value={member.role} onChange={event=>changeMember(member,{role:event.target.value})}>{['organization_admin','manager','finance_manager','finance_viewer','member'].map(value=><option key={value} value={value}>{titleCase(value)}</option>)}</select><select aria-label={`Status for ${member.subject}`} value={member.status} onChange={event=>changeMember(member,{status:event.target.value})}><option value="active">Active</option><option value="suspended">Suspended</option></select></div>)}</section>
+    <section className="panel"><div className="panel-heading"><div><p className="eyebrow">INVITATIONS</p><h2>Invite a member</h2></div></div><form className="stack-form" onSubmit={invite}><label>Email address<input type="email" value={email} onChange={event=>setEmail(event.target.value)} required autoComplete="email"/></label><label>Initial role<select value={role} onChange={event=>setRole(event.target.value)}>{['member','manager','finance_manager','finance_viewer','organization_admin'].map(value=><option key={value} value={value}>{titleCase(value)}</option>)}</select></label><Button type="submit" disabled={saving}>{saving?'Sending…':'Send invitation'}</Button></form>{invitations.map(item=><div className="decision-row" key={item.id}><div className="row-main"><strong>{item.email_normalized}</strong><span>{titleCase(item.role)} · expires {shortDate((item.expires_at||'').slice(0,10))}</span></div><Badge tone={item.accepted_at?'success':item.revoked_at?'warning':'neutral'}>{item.accepted_at?'Accepted':item.revoked_at?'Revoked':'Pending'}</Badge>{!item.accepted_at&&!item.revoked_at&&<Button variant="secondary" onClick={()=>revoke(item)}>Revoke</Button>}</div>)}</section>
+  </>
+}
 
 
 function GovernancePage({ requests, events, role, onRefresh, onRequests, onNotice, onError, organization, session }) {
@@ -465,7 +526,7 @@ function GovernancePage({ requests, events, role, onRefresh, onRequests, onNotic
   const [requestType, setRequestType] = useState('other')
   const [saving, setSaving] = useState(false)
   const [reviewNotes, setReviewNotes] = useState({})
-  const canReview = !isSupabaseConfigured || ['founder', 'admin', 'partner'].includes(role)
+  const canReview = isZitadelConfigured ? ['organization_admin','manager'].includes(role) : (!isSupabaseConfigured || ['founder', 'admin', 'partner'].includes(role))
   const pending = requests.filter(item => item.status === 'pending')
   async function submitRequest(event) {
     event.preventDefault()
@@ -477,6 +538,14 @@ function GovernancePage({ requests, events, role, onRefresh, onRequests, onNotic
       request_type: requestType,
       status: 'pending',
       context: {},
+    }
+    if (isZitadelConfigured) {
+      if (!organization?.id) { onError('Select an active organization before submitting an approval request.'); setSaving(false); return }
+      try {
+        await getWorkspaceApi().createApproval(organization.id, { title: payload.title, description: payload.description, request_type: requestType })
+        setTitle(''); setDescription(''); onNotice('Approval request submitted.'); await onRefresh()
+      } catch (error) { onError(error.status === 403 ? 'Your membership cannot submit approval requests.' : 'The approval request could not be saved.') }
+      setSaving(false); return
     }
     if (!isSupabaseConfigured) {
       const item = { ...payload, id: 'preview-' + Date.now(), requested_by: 'preview-user', created_at: new Date().toISOString() }
@@ -504,6 +573,13 @@ function GovernancePage({ requests, events, role, onRefresh, onRequests, onNotic
   }
   async function reviewRequest(item, decision) {
     if (!canReview) return
+    if (isZitadelConfigured) {
+      try {
+        await getWorkspaceApi().reviewApproval(organization.id, item.id, { status: decision, review_note: reviewNotes[item.id] || null, version: item.version })
+        onNotice('Request ' + decision + '.'); await onRefresh()
+      } catch (error) { onError(error.status === 403 ? 'Your role cannot review this request, or the requester cannot review their own request.' : 'The review was not recorded. Reload and try again.') }
+      return
+    }
     if (!isSupabaseConfigured) {
       if (item.requested_by === 'preview-user') {
         onError('Preview mode uses one simulated identity, so a requester cannot review their own request. Use separate authenticated partner accounts to test approvals.')
@@ -527,7 +603,7 @@ function GovernancePage({ requests, events, role, onRefresh, onRequests, onNotic
   }
   return <>
     <PageHeader eyebrow="SECURITY & GOVERNANCE" title="Approvals & audit" subtitle="Route sensitive decisions through partner review and inspect recorded workspace activity." />
-    <div className="notice"><ShieldCheck size={16}/><span>Governance controls are being introduced. Preview requests are local-only; connected requests require the governance migration to be applied to the company's separate database.</span></div>
+    <div className="notice"><ShieldCheck size={16}/><span>{isZitadelConfigured ? 'Requests and reviews are stored by the organization API. Review permission and requester separation are enforced server-side.' : 'Preview requests are local-only; connected requests require the governance schema and separate authenticated accounts.'}</span></div>
     <div className="stats-grid three">
       <Stat label="Pending requests" value={pending.length} note="Awaiting partner review" icon={ClipboardList}/>
       <Stat label="Reviewed requests" value={requests.filter(item => ['approved','rejected'].includes(item.status)).length} note="Approved or rejected" icon={CheckCircle2}/>

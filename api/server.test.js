@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
-import { createHash } from 'node:crypto';
 import { createApp } from './server.js';
 
 const identity = { issuer: 'https://auth.synexistech.co.zw', subject: 'verified-subject' };
@@ -22,8 +21,8 @@ function testIdentity(req, res, next) {
   return next();
 }
 
-async function startApp(t, pool) {
-  const server = createApp({ pool, requireIdentity: testIdentity }).listen(0, '127.0.0.1');
+async function startApp(t, pool, extra = {}) {
+  const server = createApp({ pool, requireIdentity: testIdentity, ...extra }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     server.closeAllConnections();
@@ -49,7 +48,7 @@ test('API root is an intentional JSON endpoint and does not redirect into the fr
   assert.equal(response.headers.get('content-type')?.includes('application/json'), true);
   assert.deepEqual((await response.json()).endpoints, [
     '/health', '/health/ready', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout',
-    '/v1/me', '/v1/organizations/:organizationId', '/v1/organizations/:organizationId/members',
+    '/v1/me', '/v1/organizations/:organizationId', '/v1/organizations/:organizationId/dashboard', '/v1/organizations/:organizationId/resources/:resource', '/v1/organizations/:organizationId/finance/reports', '/v1/organizations/:organizationId/projects/:projectId/milestones', '/v1/organizations/:organizationId/tasks/:taskId/comments', '/v1/organizations/:organizationId/approvals', '/v1/organizations/:organizationId/notifications', '/v1/organizations/:organizationId/members',
     '/v1/organizations/:organizationId/invitations', '/v1/invitations/accept', '/v1/organizations/:organizationId/audit'
   ]);
 });
@@ -81,22 +80,43 @@ test('member role changes are denied when database authorization rejects the act
   assert.deepEqual(await response.json(), { error: 'organization_admin_required' });
 });
 
-test('invitation creation stores only a token hash and returns a one-time no-store token', async (t) => {
-  let args;
-  const pool = { async query(_sql, values) { args = values; return { rows: [{ id: '55555555-5555-4555-8555-555555555555', expires_at: '2030-01-01T00:00:00.000Z' }] }; } };
-  const baseUrl = await startApp(t, pool);
+test('invitation creation fails closed if transactional email is not configured', async (t) => {
+  let queried = false;
+  const baseUrl = await startApp(t, { async query() { queried = true; return { rows: [] }; } });
   const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
     method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
     body: JSON.stringify({ email: 'Invitee@Example.test', role: 'member' })
   });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'email_delivery_not_configured' });
+  assert.equal(queried, false);
+});
+
+test('configured email delivery retries failures and does not return invitation token to the browser', async (t) => {
+  let attempts = 0; let inviteTokenInEmail = false; let deliveryArgs;
+  const pool = { async query(sql, values) {
+    if (sql.includes('admin_create_invitation')) return { rows: [{ id: '55555555-5555-4555-8555-555555555555' }] };
+    if (sql.includes('record_email_delivery')) { deliveryArgs = values; return { rows: [{ record_email_delivery: 'delivery-id' }] }; }
+    return { rows: [] };
+  } };
+  const emailer = { async send(message) {
+    attempts += 1; inviteTokenInEmail = /one-time invitation code: [A-Za-z0-9_-]{43}/.test(message.text);
+    if (attempts < 2) { const error = new Error('provider failed'); error.code = 'email_provider_unavailable'; throw error; }
+    return { messageId: 'provider-message-id' };
+  } };
+  const baseUrl = await startApp(t, pool, { emailer });
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
+    method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'invitee@example.test', role: 'member' })
+  });
   assert.equal(response.status, 201);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
   const body = await response.json();
-  assert.equal(body.invitation.id, '55555555-5555-4555-8555-555555555555');
-  assert.match(body.inviteToken, /^[A-Za-z0-9_-]{43}$/);
-  assert.notEqual(args[5], body.inviteToken);
-  assert.equal(args[3], 'invitee@example.test');
-  assert.equal(args[5], createHash('sha256').update(body.inviteToken).digest('hex'));
+  assert.equal(body.delivery, 'sent');
+  assert.equal(body.inviteToken, undefined);
+  assert.equal(attempts, 2);
+  assert.equal(inviteTokenInEmail, true);
+  assert.equal(deliveryArgs[5], 'sent');
+  assert.equal(deliveryArgs[6], 'provider-message-id');
 });
 
 test('invitation acceptance requires server-verified email and never trusts request identity fields', async (t) => {
