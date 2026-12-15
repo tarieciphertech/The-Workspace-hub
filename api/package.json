@@ -4,11 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test src/auth/*.test.js server.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",
     "helmet": "^8.0.0",
-    "pg": "^8.13.1"
+    "pg": "^8.13.1",
+    "jose": "^6.3.1"
   }
 }

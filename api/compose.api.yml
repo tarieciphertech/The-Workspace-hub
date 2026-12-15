@@ -1,22 +1,44 @@
+name: workspace-hub
+
 services:
   api:
     build:
       context: .
       dockerfile: Dockerfile
-    image: synexis-workspace-api:0.1.0
-    container_name: synexis-workspace-api
+    image: workspace-hub-api:${WORKSPACE_HUB_IMAGE_TAG:?Missing WORKSPACE_HUB_IMAGE_TAG in deployment env file}
     restart: unless-stopped
     environment:
       PORT: "4000"
-      DB_HOST: synexis-workspace-db
-      DB_PORT: "5432"
-      DB_NAME: synexis_workspace
-      DB_USER: synexis_app
+      DB_HOST: ${DB_HOST:-synexis-workspace-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-synexis_workspace}
+      DB_USER: ${DB_USER:-synexis_app}
       DB_PASSWORD: ${SYNEXIS_APP_DB_PASSWORD:?Missing SYNEXIS_APP_DB_PASSWORD in deployment env file}
+      DB_SSL: ${DB_SSL:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:?Missing OIDC_ISSUER in deployment env file}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?Missing OIDC_AUDIENCE in deployment env file}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?Missing OIDC_JWKS_URL in deployment env file}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?Missing OIDC_CLIENT_ID in deployment env file}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?Missing OIDC_CLIENT_SECRET in deployment env file}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:?Missing OIDC_REDIRECT_URI in deployment env file}
+      OIDC_POST_LOGOUT_REDIRECT_URI: ${OIDC_POST_LOGOUT_REDIRECT_URI:?Missing OIDC_POST_LOGOUT_REDIRECT_URI in deployment env file}
+      APP_ORIGIN: ${APP_ORIGIN:?Missing APP_ORIGIN in deployment env file}
+      OIDC_SESSION_ENCRYPTION_KEY: ${OIDC_SESSION_ENCRYPTION_KEY:?Missing OIDC_SESSION_ENCRYPTION_KEY in deployment env file}
     ports:
       - "127.0.0.1:4000:4000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     networks:
       - synexis-workspace-private
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     security_opt:
       - no-new-privileges:true
     read_only: true
@@ -25,6 +47,7 @@ services:
     cap_drop:
       - ALL
     init: true
+    stop_grace_period: 20s
 
 networks:
   synexis-workspace-private:

@@ -1,0 +1,97 @@
+# ZITADEL OIDC login foundation
+
+## Current integration boundary
+
+The static Vite frontend remains deployed through GitHub Pages. The Node API is a separate container that publishes only `127.0.0.1:4000` on the host. The supplied production API hostname is `api.workspace.synexistech.co.zw`; the repository does not define its public HTTPS proxy route. The backend callback is implemented at `GET /auth/callback`. Register this exact URI:
+
+```text
+https://api.workspace.synexistech.co.zw/auth/callback
+```
+
+The public API origin must be supplied from the actual deployment before registering the exact URI in ZITADEL. Do not register the example hostname in `api/.env.example`.
+
+The post-logout return route is the deployed frontend root:
+
+```text
+https://workspace.synexistech.co.zw/
+```
+
+The callback returns a successful login to the frontend root. GitHub Pages directly serves `/`, and the callback itself terminates on the Node API, so it does not depend on Pages SPA deep-link fallback behavior.
+
+The API root `GET /` intentionally returns JSON endpoint metadata; it does not redirect to the frontend or initiate authentication. Nginx proxies the API hostname to the API service. Users start authentication from the frontend's explicit Sign in action, which navigates to `/auth/login`.
+
+When `VITE_API_BASE_URL` is configured, the frontend uses ZITADEL as its sole sign-in path and restores the opaque API session before checking `GET /v1/me`. It does not require a parallel Supabase login. An identity without a provisioned membership receives an access-pending screen. A valid membership currently receives a notice that business modules have not migrated; the frontend does not render local preview records as shared company data. Browser-local preview mode is restricted to development builds with no configured authentication provider.
+
+## Flow and session security
+
+- The browser navigates to `GET /auth/login`; the API fetches the ZITADEL discovery document and builds an Authorization Code request with `state`, `nonce`, and an S256 PKCE challenge.
+- The API stores the state, nonce, and verifier in PostgreSQL under a hash of a random short-lived transaction cookie. The cookie is `Secure`, `HttpOnly`, host-only, and `SameSite=Lax`.
+- `GET /auth/callback` consumes the one-time transaction, exchanges the code server-to-server with the Web client secret and verifier, and verifies the ID-token signature using the discovered JWKS. It pins allowed signing algorithms to RS256/ES256 and validates issuer, audience, expiry, subject, and nonce.
+- The API stores the ID token only in an AES-256-GCM encrypted PostgreSQL payload because it is needed as the logout hint; the access token is discarded after exchange. The browser receives only a random opaque HttpOnly session cookie; the cookie value is stored as a SHA-256 hash. The cookie expires at the earlier of the access-token expiry, ID-token expiry, or eight hours.
+- `GET /auth/session` restores the session without exposing tokens. `POST /auth/logout` requires the exact configured frontend Origin and a custom request header, deletes the local session, and returns a ZITADEL end-session URL with the registered post-logout URI and ID-token hint.
+- Tenant IDs, roles, and memberships continue to come from the backend identity/membership database. Browser API requests can authenticate with the opaque session cookie (bound to the configured Origin and custom request header); server-to-server API requests can use bearer access tokens, which are still signature/issuer/audience/expiry verified against JWKS. No values from browser state or token profile claims are used for authorization.
+
+The session encryption key must be generated once, kept server-side, and included in the protected backup set. Losing it invalidates stored OIDC sessions; it does not invalidate the ZITADEL client or the user identities.
+
+## ZITADEL application registration
+
+Use the already selected confidential **Web** application, Authorization Code flow, and PKCE S256. After the API has a real public HTTPS origin, register exactly:
+
+- Redirect URI: `https://api.workspace.synexistech.co.zw/auth/callback`
+- Post Logout URI: `https://workspace.synexistech.co.zw/`
+
+Keep the redirect URI exact, including path and trailing slash behavior. The callback path is fixed to `/auth/callback` in API configuration validation. Do not add wildcard redirect URIs.
+
+The API verifies access tokens against the configured API audience as a separate check. Set `OIDC_AUDIENCE` to the actual audience value present in a test access token for the registered application; do not infer it from the project display name or project ID.
+
+## Environment variables
+
+### Public frontend
+
+- `VITE_API_BASE_URL`: HTTPS origin of the public API, with no path. This is public configuration and contains no secret.
+- Existing `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` remain in use for the existing workspace data path.
+
+### Server-only API
+
+- `OIDC_ISSUER=https://auth.synexistech.co.zw`
+- `OIDC_CLIENT_ID`: confidential Web application client ID.
+- `OIDC_CLIENT_SECRET`: confidential Web application secret.
+- `OIDC_REDIRECT_URI`: exact API HTTPS origin plus `/auth/callback`.
+- `OIDC_POST_LOGOUT_REDIRECT_URI=https://workspace.synexistech.co.zw/`
+- `APP_ORIGIN=https://workspace.synexistech.co.zw`
+- `OIDC_AUDIENCE`: verified API audience claim.
+- `OIDC_JWKS_URL`: discovery JWKS URI (currently expected at `https://auth.synexistech.co.zw/oauth/v2/keys`; confirm against live discovery).
+- `OIDC_SESSION_ENCRYPTION_KEY`: base64url encoding of exactly 32 random bytes.
+- Existing `DB_*` values, including `DB_PASSWORD`, remain server-only.
+
+No OIDC secret, access token, refresh token, or encryption key belongs in a `VITE_` variable or Git.
+
+## Database and deployment
+
+The additive `api/migrations/001_oidc_identity_tenant_foundation.sql` migration creates the encrypted short-lived OIDC transaction/session table and grants the runtime role only table CRUD in addition to its identity-resolution grants. It must be applied by the schema owner, after verifying the existing runtime role, to a reviewed test database before production. It does not modify or remove Supabase data or migrations.
+
+Apply the API migration with the schema owner in a disposable database first. Then configure a protected API environment file (mode `600`), validate Compose, build and start only the API service, and configure HTTPS routing for the API callback and `/auth/*` endpoints. The current repository contains no public API hostname or proxy route, so this change intentionally does not touch deployment, DNS, or Nginx.
+
+Production setup, after the API hostname has valid DNS/TLS and the proxy route is reviewed:
+
+1. Generate a 32-byte encryption key on the server: `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`.
+2. Store the server-only variables in the protected API environment file; do not copy them into the frontend environment.
+3. Apply and verify the additive database migration after a tested backup.
+4. Configure the real API HTTPS origin to route `/auth/*` and `/v1/*` to the Node API while keeping port 4000 private.
+5. Set `OIDC_REDIRECT_URI=https://api.workspace.synexistech.co.zw/auth/callback` and `VITE_API_BASE_URL=https://api.workspace.synexistech.co.zw`.
+6. Register the exact callback and post-logout URIs above in the ZITADEL Web application.
+7. Deploy frontend and API changes only after the test suite passes and the API route is reachable over HTTPS.
+
+The existing Supabase authentication and data code remains present and unchanged as the active workspace data path. OIDC login should not be treated as a full application migration: business routes, membership provisioning, and a reviewed migration of Supabase-specific tables/RLS are still needed before Supabase can be retired.
+
+## Local verification
+
+```bash
+cd api
+npm test
+cd ..
+npm test
+npm run build
+```
+
+The OIDC tests mock ZITADEL endpoints and keys. They do not replace a live integration test against the registered production Web application. A live test is blocked until the public API origin and server-side Web client credentials are configured.
