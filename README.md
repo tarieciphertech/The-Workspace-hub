@@ -17,7 +17,7 @@ The platform is designed for three founding partners, with Cipher and Shelton le
 - **Projects:** shared initiatives with status, progress, business-line association and deadlines.
 - **Quality assurance:** defect register with severity, status, reproduction notes and retesting stages; test-case storage is included in the database foundation.
 - **Decisions:** a record of partner decisions, context, status and review date.
-- **Approvals & audit:** the UI now includes an approval-request form, pending/reviewed request list, partner approve/reject actions, and a manager-only audit-history view. In Preview mode, requests are saved in this browser only; connected mode requires the governance migration and separate authenticated partner accounts.
+- **Approvals & audit:** the legacy UI includes approval and audit workflows backed by Supabase-specific schema. They are not yet connected to the Oracle API; Preview requests remain local to the current browser.
 - **AI agent architecture:** a proposal for specialist agents and safe orchestration is documented; no agent API or automated external action is live.
 - **Business units:** a database foundation for adding more business lines later.
 
@@ -40,26 +40,25 @@ The latest governance stage adds:
    - `supabase/migrations/20261026000000_finance_entries.sql` defines the finance records table.
    - `docs/AI_AGENT_ARCHITECTURE.md` documents the proposed orchestration model and guardrails.
 
-**Important:** these migrations are repository files only. They have not been applied to Supabase or any other database. The new screens are wired to the expected database schema but cannot show shared records or perform real reviews until the separate company database is configured and the migrations are applied. Preview mode is not a security test and cannot simulate distinct partner identities. Test the SQL and permissions with separate authenticated accounts before production use.
+**Important:** these Supabase migrations are legacy reference files only. They have not been applied to Supabase or production. The Oracle API now supports the first shared modules (projects, tasks, opportunities, and finance) through organization-scoped PostgreSQL migrations; this is not a completed migration of all Supabase business data. The approvals and audit UI still uses the legacy Supabase schema. Preview mode is not a security test and cannot simulate distinct partner identities.
 
 ## Tech stack
 
 - React + Vite
-- React + Vite frontend
-- Isolated Node API and PostgreSQL identity/membership foundation (not yet deployed)
-- ZITADEL Authorization Code + PKCE and server-side session foundation (requires a public API origin and server-side client configuration)
+- Isolated Node API and Oracle PostgreSQL identity, membership, administration, audit, and initial business-resource endpoints (not deployed)
+- ZITADEL Authorization Code + PKCE with server-side sessions (requires a configured public API origin and server-only client settings)
 - GitHub Actions for build validation
 
-The frontend only uses the Supabase publishable/anon key. Never put a service-role key, database password or other secret in Vite variables or the browser bundle.
+The production architecture is GitHub Pages frontend + Oracle API + Oracle PostgreSQL. Supabase-specific code and migrations remain only for legacy modules and are not the production backend. Never put client secrets, database passwords, service-role credentials, or tokens in Vite variables or the browser bundle.
 
 ## Run locally
 
 1. Install dependencies with `npm install`.
 2. Start development with `npm run dev`.
 3. Verify the production build with `npm run build`.
-4. The current connected-data layer still contains Supabase-specific code and is not yet switched to the Oracle API. Until that migration is implemented, use Preview mode only.
+4. For authenticated shared modules, configure `VITE_API_BASE_URL` and the server-side ZITADEL/API settings. The frontend currently uses the Oracle API for projects, tasks, opportunities, and finance; other connected modules still contain legacy Supabase paths and are not part of this migration.
 
-Without Supabase variables, the app opens in **Preview mode** using sample records. Preview changes are saved in the current browser's local storage so they survive refreshes, but they are not shared with other partners and are not a backup. Clearing browser storage or using another browser/device will not carry those changes over.
+In local development without Supabase or ZITADEL/API configuration, the app opens in **Preview mode** using sample records. Preview changes are saved in the current browser's local storage so they survive refreshes, but they are not shared with other partners and are not a backup. Clearing browser storage or using another browser/device will not carry those changes over.
 
 ## Oracle deployment plan
 
@@ -68,12 +67,12 @@ Oracle is the selected hosting and database platform; Supabase is no longer the 
 1. Keep the current Oracle host and its existing services intact; do not rebuild the host.
 2. Deploy Synexis as a separately named service with its own environment file, network rules, domain/HTTPS configuration and logs.
 3. Use a dedicated PostgreSQL database and database role for Synexis, separate from all other applications and credentials.
-4. Complete and test the server-side API and authentication/authorization before connecting real company records.
-5. Port the schema and policies from the existing migration files into reviewed PostgreSQL migrations suitable for the chosen authentication model. The Supabase-specific `auth.users`, RLS policies and RPC patterns must not be copied blindly.
+4. Review and test the server-side API and authentication/authorization before production use. This branch implements the identity, membership, organization administration, audit, and first shared business-resource endpoints; it is not deployed.
+5. Apply only reviewed, additive Oracle PostgreSQL migrations through an approved production change process. Migrations 001–003 in this branch provide the first identity/organization and business-resource schema; the legacy Supabase-specific `auth.users`, `auth.uid()`, policies, and RPC patterns must not be copied or applied to Oracle unchanged. This PR does not apply migrations to production or finish migrating all Supabase business data.
 6. Configure encrypted/off-host backups and test a restore before production data is entered.
 7. Verify that existing services remain healthy and test with separate partner accounts before launch.
 
-The API and OIDC authentication foundation exist on this feature branch but are **not production configured or deployed**. The selected API hostname is `api.workspace.synexistech.co.zw`; its DNS/TLS/proxy route, ZITADEL Web-client settings, and verified token audience still need verification. The workspace data path continues to use the existing Supabase integration; do not treat this login foundation as a completed data migration.
+The API and OIDC implementation exist in this branch but are **not production configured or deployed**. The selected API hostname is `api.workspace.synexistech.co.zw`; its DNS/TLS/proxy route, ZITADEL Web-client settings, and verified token audience still need verification. Only the first shared modules use the Oracle API; do not treat this work as a completed Supabase business-data migration.
 
 See [`docs/ZITADEL_OIDC.md`](docs/ZITADEL_OIDC.md) for the callback architecture, exact post-logout URI, required environment variables, and deployment blockers.
 
@@ -86,35 +85,13 @@ These files document the first data model and are retained as migration referenc
 
 Do not apply these migrations to a Supabase instance as part of the Oracle plan. Review and port their schema, constraints and authorization rules to the dedicated Synexis database. The earlier Supabase-specific founder setup instructions are no longer the deployment procedure.
 
-1. Create the first partner's user in the future Oracle-backed authentication system.
-2. Create the Synexis organization and initial founder membership through a controlled setup procedure. Do not hard-code credentials in source control.
-
-```sql
-with new_org as (
-  insert into public.organizations (name, status)
-  values ('REPLACE_WITH_REGISTERED_OR_WORKING_COMPANY_NAME', 'setup')
-  returning id
-)
-insert into public.organization_members
-  (organization_id, user_id, full_name, role, is_active)
-select
-  new_org.id,
-  'REPLACE_WITH_FIRST_AUTH_USER_UUID'::uuid,
-  'Cipher',
-  'founder',
-  true
-from new_org;
-```
-
-6. Add Shelton and the third partner as Supabase Auth users, then add one membership row for each user using the same organization UUID. Agree on roles before giving real access.
-7. Set the two Vite variables in `.env.local` and restart Vite.
-8. Test access with separate founder/partner, IT lead and member accounts before entering confidential information.
+Legacy Supabase migration files are not a provisioning procedure. Do not create Supabase Auth users or apply Supabase migrations for production. Organization and membership provisioning for Oracle must use a reviewed, controlled process based on each person's verified ZITADEL issuer and subject; no credentials or production SQL should be hard-coded in source control.
 
 ### Security and governance notes
 
-- Each operational record belongs to an `organization_id`; RLS is intended to scope access to active workspace members.
-- The current schema treats `founder`, `admin` and `partner` as workspace managers. This is a starting rule, not a complete fine-grained permission model.
-- The governance migration adds an approval-review function and metadata-only audit triggers; the approval and audit UI is present but requires the migration and separate company database to operate in connected mode.
+- Oracle business-resource records are scoped by `organization_id`; membership checks and PostgreSQL row-level security restrict access to active workspace members.
+- Oracle API roles and permissions are defined in the additive migrations; they are not interchangeable with the legacy Supabase roles and policies.
+- The legacy governance migration adds an approval-review function and metadata-only audit triggers for Supabase. The approval UI is not connected to the Oracle API and must not be treated as a production governance workflow.
 - The audit trail begins only after its migration is applied; it does not backfill prior activity.
 - Backup/recovery procedures and a restore drill are not yet implemented. Complete these before production use of important company records.
 - The finance view is not a full accounting ledger, tax report, or audited profitability statement.
@@ -123,7 +100,7 @@ from new_org;
 
 ## Deployment
 
-The repository currently focuses on the application foundation and build validation. Configure the chosen hosting and domain after the company name and deployment approach are agreed. The production site should use the isolated Synexis API and database on the Oracle host, HTTPS, server-side secrets and tested backups.
+The repository includes GitHub Pages frontend assets and the isolated Oracle API/PostgreSQL foundation. Production configuration and deployment remain separate work; preserve existing Oracle services, production configuration, security controls, and database volumes.
 
 ## Implementation status
 
@@ -134,13 +111,13 @@ The repository currently focuses on the application foundation and build validat
 - [x] Initial Supabase-oriented schema reference (legacy; not applied)
 - [x] Isolated API OIDC token verification and browser login/session/logout foundation (not deployed)
 - [ ] Configure the public API origin and complete live ZITADEL flow verification
-- [ ] Migrate business data APIs and Supabase-specific RLS before replacing the active Supabase data path
-- [ ] Port and test organization-scoped database permissions
+- [x] Add initial Oracle API operations for projects, tasks, opportunities, and finance with tenant-scoped permissions
+- [ ] Migrate remaining Supabase-backed business modules and validate their Oracle PostgreSQL permissions
 - [x] Task, sales opportunity, project, QA defect and decision pages
 - [x] Finance page and migration file
 - [x] Proposed AI agent architecture and safety guardrails documented
 - [x] Governance migration for approval requests and audit events prepared in GitHub
-- [ ] Apply and test migrations on the new company's separate Supabase project
+- [x] Review and test Oracle migrations with disposable PostgreSQL before any separately approved production change
 - [ ] Verify role boundaries with separate test accounts
 - [x] Build approval queue and audit-history UI (requires connected governance schema for shared operation)
 - [ ] Add fine-grained role permissions and backup/recovery runbook

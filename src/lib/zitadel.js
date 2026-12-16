@@ -30,6 +30,12 @@ export async function getWorkspaceAccess() {
   return createWorkspaceApi(base).getAccess();
 }
 
+export function getWorkspaceApi() {
+  const base = getApiBase();
+  if (!base) throw new Error('Workspace API is not configured');
+  return createWorkspaceApi(base);
+}
+
 export function beginZitadelLogin() {
   const base = getApiBase();
   if (!base) throw new Error('ZITADEL login is not configured');

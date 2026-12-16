@@ -77,6 +77,12 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
         const value = document[field];
         if (typeof value !== 'string' || new URL(value).protocol !== 'https:') throw new Error(`OIDC discovery ${field} must be HTTPS`);
       }
+      if (typeof document.userinfo_endpoint === 'string') {
+        const userInfoUrl = new URL(document.userinfo_endpoint);
+        if (userInfoUrl.protocol !== 'https:' || userInfoUrl.origin !== config.issuer) {
+          throw new Error('OIDC discovery userinfo_endpoint must use the configured HTTPS issuer origin');
+        }
+      }
       return document;
     });
     return metadataPromise;
@@ -167,6 +173,30 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       return res.status(401).json({ error: 'invalid_oidc_identity' });
     }
 
+    let profile = {
+      name: typeof payload.name === 'string' ? payload.name : null,
+      email: typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : null,
+      emailVerified: payload.email_verified === true
+    };
+    if (provider.userinfo_endpoint) {
+      try {
+        const userInfo = await fetchJson(fetchImpl, provider.userinfo_endpoint, {
+          headers: { Authorization: `Bearer ${token.access_token}` },
+          redirect: 'error'
+        });
+        if (userInfo.sub !== payload.sub) return res.status(401).json({ error: 'invalid_oidc_userinfo_subject' });
+        profile = {
+          name: typeof userInfo.name === 'string' ? userInfo.name : profile.name,
+          email: typeof userInfo.email === 'string' ? userInfo.email.trim().toLowerCase() : profile.email,
+          emailVerified: userInfo.email_verified === true || profile.emailVerified
+        };
+      } catch {
+        // A verified ID token still establishes identity. Without verified
+        // profile data the session cannot accept an email-bound invitation.
+      }
+    }
+    if (!profile.emailVerified) profile.email = null;
+
     const sessionId = randomSecret();
     const tokenExpiresAt = now() + token.expires_in * 1000;
     const expiresAt = Math.min(payload.exp * 1000, tokenExpiresAt, now() + SESSION_TTL_SECONDS * 1000);
@@ -175,8 +205,9 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       subject: payload.sub,
       expiresAt,
       idToken: token.id_token,
-      displayName: typeof payload.name === 'string' ? payload.name : null,
-      email: typeof payload.email === 'string' ? payload.email : null
+      displayName: profile.name,
+      email: profile.email,
+      emailVerified: profile.emailVerified
     }, expiresAt);
     res.setHeader('Set-Cookie', [
       cookie(COOKIE_TRANSACTION, '', 0),
@@ -195,7 +226,13 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
     }
     return res.status(200).json({
       authenticated: true,
-      user: { issuer: value.issuer, subject: value.subject, displayName: value.displayName, email: value.email },
+      user: {
+        issuer: value.issuer,
+        subject: value.subject,
+        displayName: value.displayName,
+        email: value.emailVerified === true ? value.email : null,
+        emailVerified: value.emailVerified === true
+      },
       expiresAt: new Date(value.expiresAt).toISOString()
     });
   }
@@ -209,7 +246,13 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       await store.delete('session', digest(sessionId));
       return null;
     }
-    return { issuer: sessionValue.issuer, subject: sessionValue.subject };
+    return {
+      issuer: sessionValue.issuer,
+      subject: sessionValue.subject,
+      displayName: typeof sessionValue.displayName === 'string' ? sessionValue.displayName : null,
+      email: sessionValue.emailVerified === true ? sessionValue.email : null,
+      emailVerified: sessionValue.emailVerified === true
+    };
   }
 
   async function logout(req, res) {

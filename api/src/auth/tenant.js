@@ -25,7 +25,7 @@ export async function resolveWorkspaceIdentity(pool, identity) {
  * tenant data query. organizationId is a selector only; the database function
  * authorizes it against the verified issuer and subject.
  */
-export async function withTenantTransaction(pool, identity, organizationId, operation) {
+export async function withTenantTransaction(pool, identity, organizationId, operation, requiredPermission = 'organization.read') {
   const client = await pool.connect();
   let transactionOpen = false;
 
@@ -45,9 +45,17 @@ export async function withTenantTransaction(pool, identity, organizationId, oper
 
     await client.query(
       `SELECT set_config('app.user_id', $1, true),
-              set_config('app.organization_id', $2, true)`,
-      [membership.user_id, membership.organization_id]
+              set_config('app.organization_id', $2, true),
+              set_config('app.actor_issuer', $3, true),
+              set_config('app.actor_subject', $4, true)`,
+      [membership.user_id, membership.organization_id, identity.issuer, identity.subject]
     );
+
+    const permissionResult = await client.query(
+      'SELECT workspace_auth.has_current_permission($1) AS allowed',
+      [requiredPermission]
+    );
+    if (permissionResult.rows[0]?.allowed !== true) throw new MembershipDeniedError();
 
     const result = await operation(client, {
       userId: membership.user_id,

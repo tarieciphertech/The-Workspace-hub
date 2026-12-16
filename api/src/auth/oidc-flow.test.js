@@ -56,7 +56,7 @@ async function idToken({ nonce, tokenIssuer = issuer, audience = clientId, autho
     .setIssuedAt().setExpirationTime(expiresAt).sign(key);
 }
 
-function fakeFetch({ tokenOptions, failVerifier = false } = {}) {
+function fakeFetch({ tokenOptions, failVerifier = false, userInfo = { sub: 'oidc-user-42', name: 'Test User', email: 'Test.User@example.com', email_verified: true } } = {}) {
   const requests = [];
   let expectedNonce;
   return {
@@ -70,6 +70,7 @@ function fakeFetch({ tokenOptions, failVerifier = false } = {}) {
           authorization_endpoint: `${issuer}/oauth/v2/authorize`,
           token_endpoint: `${issuer}/oauth/v2/token`,
           jwks_uri: `${issuer}/oauth/v2/keys`,
+          userinfo_endpoint: `${issuer}/oidc/v1/userinfo`,
           end_session_endpoint: `${issuer}/oidc/v1/end_session`
         }; } };
       }
@@ -82,6 +83,10 @@ function fakeFetch({ tokenOptions, failVerifier = false } = {}) {
         return { ok: true, async json() { return {
           id_token: await idToken({ ...tokenOptions, nonce: tokenOptions?.nonce ?? expectedNonce }), access_token: 'opaque-test-access-token', token_type: 'Bearer', expires_in: 600
         }; } };
+      }
+      if (String(url) === `${issuer}/oidc/v1/userinfo`) {
+        assert.equal(options.headers.Authorization, 'Bearer opaque-test-access-token');
+        return { ok: true, async json() { return userInfo; } };
       }
       throw new Error(`Unexpected URL ${url}`);
     }
@@ -141,20 +146,47 @@ test('authorization code flow uses discovery, state, nonce and S256 PKCE, then r
     issuer,
     subject: 'oidc-user-42',
     displayName: 'Test User',
-    email: null
+    email: 'test.user@example.com',
+    emailVerified: true
   });
   assert.equal(sessionRes.body.authenticated, true);
   const cookieIdentity = await flow.resolveCookieIdentity({
     headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` },
     get(name) { return { Origin: appOrigin, 'X-Workspace-Request': '1' }[name]; }
   });
-  assert.deepEqual(cookieIdentity, { issuer, subject: 'oidc-user-42' });
+  assert.deepEqual(cookieIdentity, { issuer, subject: 'oidc-user-42', displayName: 'Test User', email: 'test.user@example.com', emailVerified: true });
   const crossOriginIdentity = await flow.resolveCookieIdentity({
     headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` },
     get(name) { return { Origin: 'https://attacker.example', 'X-Workspace-Request': '1' }[name]; }
   });
   assert.equal(crossOriginIdentity, null);
   now += 1000;
+});
+
+
+test('does not expose an email for a userinfo subject mismatch or unverified email', async () => {
+  for (const userInfo of [
+    { sub: 'different-user', email: 'cipher@synexistech.co.zw', email_verified: true },
+    { sub: 'oidc-user-42', email: 'cipher@synexistech.co.zw', email_verified: false }
+  ]) {
+    const store = makeStore(Date.now);
+    const mock = fakeFetch({ userInfo });
+    const flow = createOidcFlow({ config: config(), store, fetchImpl: mock.fetch, keySet });
+    const { txnCookie, transactionId } = await initiate(flow);
+    const transaction = await store.get('transaction', transactionId);
+    mock.setNonce(transaction.nonce);
+    const result = await callback(flow, txnCookie, transaction.state);
+    const sessionCookie = decodeURIComponent(readCookie(result.headers['set-cookie'], '__Host-workspace-session'));
+    const sessionResponse = response();
+    await flow.session({ headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` } }, sessionResponse);
+    if (userInfo.sub !== 'oidc-user-42') {
+      assert.equal(result.code, 401);
+      assert.deepEqual(sessionResponse.body, { authenticated: false });
+    } else {
+      assert.equal(sessionResponse.body.user.email, null);
+      assert.equal(sessionResponse.body.user.emailVerified, false);
+    }
+  }
 });
 
 test('rejects missing or mismatched state and consumes the transaction', async () => {

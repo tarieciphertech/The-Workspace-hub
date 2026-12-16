@@ -65,7 +65,13 @@ export function createRequireIdentity(configuration, options = {}) {
         try {
           const sessionIdentity = await options.resolveSession(req);
           if (sessionIdentity && sessionIdentity.issuer === issuer && typeof sessionIdentity.subject === 'string' && sessionIdentity.subject.length > 0) {
-            req.identity = Object.freeze({ issuer, subject: sessionIdentity.subject });
+            req.identity = Object.freeze({
+              issuer,
+              subject: sessionIdentity.subject,
+              displayName: typeof sessionIdentity.displayName === 'string' ? sessionIdentity.displayName : null,
+              email: sessionIdentity.emailVerified === true && typeof sessionIdentity.email === 'string' ? sessionIdentity.email : null,
+              emailVerified: sessionIdentity.emailVerified === true
+            });
             return next();
           }
         } catch {
@@ -91,7 +97,13 @@ export function createRequireIdentity(configuration, options = {}) {
         return res.status(401).json({ error: 'invalid_identity' });
       }
 
-      req.identity = Object.freeze({ issuer, subject: payload.sub });
+      req.identity = Object.freeze({
+        issuer,
+        subject: payload.sub,
+        displayName: typeof payload.name === 'string' ? payload.name : null,
+        email: payload.email_verified === true && typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : null,
+        emailVerified: payload.email_verified === true
+      });
       return next();
     } catch {
       return res.status(401).json({ error: 'invalid_token' });
