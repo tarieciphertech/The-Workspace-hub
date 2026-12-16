@@ -1,5 +1,7 @@
 # Supabase dependency and migration assessment
 
+Current status (2026-12-16): the feature-branch source still imports Supabase for legacy authentication and business-data paths. Production remains on the earlier API image and its PostgreSQL database has only the identity foundation; no Supabase authentication or business-data migration has been performed. Migrations 002–005 were validated only against an isolated restored copy, not production. Do not remove legacy paths or switch production traffic until the identity mapping, per-tenant data reconciliation, workflow parity, and rollback plan below are completed.
+
 Inventory reviewed on the Milestone 3 feature branch. This is an assessment only; no Supabase package, migration, project setting, or production data was changed.
 
 ## Active frontend references

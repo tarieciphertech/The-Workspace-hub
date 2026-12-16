@@ -79,40 +79,51 @@ Check the OIDC discovery document and JWKS after HTTPS routing is active, then t
 
 ## Database migration, backup, and restore
 
-Migration file: `api/migrations/001_oidc_identity_tenant_foundation.sql`. It is additive and creates the `workspace_auth` identity/membership schema and encrypted OIDC session/transaction table. Do not apply until its PostgreSQL CI/disposable-database verification passes and the existing database configuration is checked. Apply it with the schema owner, never the application runtime role.
+As of 2026-12-16, production PostgreSQL 16.15 contains migration 001's identity foundation, has no migration-history table, and has no objects from migrations 002–005. The production API still runs image `workspace-hub-api:99706acd1283694d03abb763ac4cb460fc14082c`. A root-only backup was restored into a separate tmpfs-only PostgreSQL instance; migrations 002–005 and their SQL tests passed on that restored copy. No production migration or deployment was performed. Full backup metadata and restore evidence are recorded in `/opt/workspace-hub/backups/workspace-hub-backup-verification-20261216.txt`.
 
-After those checks and a verified backup, the schema-owner command would be:
+Migrations 002–005 must be reviewed and applied in numeric order only after explicit release approval and a fresh verified backup. Run each with schema-owner `synexis_bootstrap`, never `synexis_app`, and stop at the first failure. Migrations 003–004 replace selected functions and policies/triggers transactionally; they contain no `DROP TABLE`, `TRUNCATE`, or `DELETE FROM`. Check function/API compatibility with the current production image before applying. There are no down migrations; use an approved forward fix or recovery plan.
 
-```bash
-sudo docker exec -i synexis-workspace-db \
-  psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
-  < /opt/workspace-hub/api/migrations/001_oidc_identity_tenant_foundation.sql
-```
+Migration 001 is already present and must not be rerun. The release migration order is `002_organization_administration.sql`, `003_business_operations.sql`, `004_workspace_workflows.sql`, then `005_durable_email_queue.sql`.
 
-Create an encrypted/off-host database backup before migration and on a scheduled cadence. Example dump command, after confirming the container's database administrator account:
+Create a fresh access-restricted backup immediately before migration and on a scheduled cadence. This example creates database and role/global dumps; the globals file can contain password hashes and must remain root-only. Encrypt and copy both backups off-host before a production change window.
 
 ```bash
 sudo install -d -o root -g root -m 700 /opt/workspace-hub/backups
+backup_ts=$(date -u +%Y%m%dT%H%M%SZ)
 set -o pipefail
-sudo docker exec synexis-workspace-db pg_dump -U postgres -d synexis_workspace -Fc \
-  | sudo tee "/opt/workspace-hub/backups/synexis_workspace-$(date -u +%Y%m%dT%H%M%SZ).dump" >/dev/null
-sudo chmod 600 /opt/workspace-hub/backups/synexis_workspace-*.dump
-sudo docker exec -i synexis-workspace-db pg_restore --list \
-  < /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump
+dump="/opt/workspace-hub/backups/synexis_workspace-${backup_ts}.dump"
+globals="/opt/workspace-hub/backups/synexis_workspace-globals-${backup_ts}.sql"
+sudo install -o root -g root -m 600 /dev/null "$dump"
+sudo install -o root -g root -m 600 /dev/null "$globals"
+sudo docker exec synexis-workspace-db pg_dump -U postgres -d synexis_workspace -Fc | sudo tee "$dump" >/dev/null
+sudo docker exec synexis-workspace-db pg_dumpall -U postgres --globals-only | sudo tee "$globals" >/dev/null
+sudo cat "$dump" | sudo docker exec -i synexis-workspace-db pg_restore --list >/dev/null
+sudo sha256sum "$dump" "$globals"
 ```
 
-Verify each dump with `pg_restore --list` and copy it to encrypted off-host storage. Back up the protected API environment and the OIDC session-encryption key separately under encryption; the database dump alone cannot restore active OIDC sessions without that key.
+Verify each archive with `pg_restore --list`, then restore it into an isolated disposable PostgreSQL instance and compare schema, table counts, owners, constraints, and representative reads. Copy encrypted backups off-host. Back up the protected API environment and OIDC/email encryption keys separately under encryption; a database dump alone cannot restore active OIDC sessions or decrypt queued email without the corresponding keys.
 
-For a restore drill, create a separate temporary database (never restore over the live database), then verify its schema and sample queries:
+For a restore drill, use a separate resource-bounded PostgreSQL container with tmpfs storage, no network, no published port, and no production volumes. Import role/global metadata and restore the custom archive through standard input; do not append a positional `-` to `pg_restore`:
 
 ```bash
-sudo docker exec synexis-workspace-db createdb -U postgres workspace_hub_restore_test
-sudo docker exec -i synexis-workspace-db \
-  pg_restore -U postgres -d workspace_hub_restore_test --exit-on-error \
-  < /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump
+sudo docker run -d --name workspace-hub-restore-test --network none --cpus=1 --memory=1g \
+  --tmpfs /var/lib/postgresql/data:rw,size=768m \
+  -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine
+for attempt in $(seq 1 60); do
+  if sudo docker exec workspace-hub-restore-test psql -U postgres -d postgres -Atqc 'SELECT 1' 2>/dev/null | grep -qx 1; then
+    sleep 2
+    if sudo docker exec workspace-hub-restore-test psql -U postgres -d postgres -Atqc 'SELECT 1' 2>/dev/null | grep -qx 1; then break; fi
+  fi
+  sleep 1
+done
+sudo docker exec workspace-hub-restore-test createdb -U postgres synexis_workspace
+sudo cat /opt/workspace-hub/backups/synexis_workspace-globals-REPLACE_WITH_TIMESTAMP.sql | sudo docker exec -i workspace-hub-restore-test psql -U postgres -d postgres -v ON_ERROR_STOP=1
+sudo cat /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump | sudo docker exec -i workspace-hub-restore-test pg_restore --exit-on-error -U postgres -d synexis_workspace
+sudo docker exec workspace-hub-restore-test psql -U postgres -d synexis_workspace -c "SELECT table_name FROM information_schema.tables WHERE table_schema='workspace_auth' AND table_type='BASE TABLE' ORDER BY table_name"
+sudo docker rm -f workspace-hub-restore-test
 ```
 
-Do not remove, rename, or recreate `synexis_workspace_pg_data` as part of an application deployment. No backup or restore was performed in this task.
+Do not remove, rename, or recreate `synexis_workspace_pg_data` as part of an application deployment. On 2026-12-16, a root-owned mode-600 database archive and globals/roles dump were successfully restored and validated in a separate tmpfs-only PostgreSQL 16.15 container. Exact paths, timestamps, sizes, checksums, restored table/row counts, and test results are recorded in `/opt/workspace-hub/backups/workspace-hub-backup-verification-20261216.txt`. This backup is access-restricted but not encrypted or off-host; make an encrypted off-host copy before production changes.
 
 ## Upgrade and rollback
 
