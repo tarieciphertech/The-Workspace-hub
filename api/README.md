@@ -1,6 +1,6 @@
 # Synexis Workspace API
 
-This API contains the Workspace Hub OIDC backend foundation and the feature-branch implementation of the first shared business modules. Production still runs an earlier API revision; none of the changes described below are deployed or applied to the Oracle database. Legacy Supabase paths remain for modules that have not been migrated.
+This isolated API provides ZITADEL browser authentication, PostgreSQL-backed organization identity and membership, organization administration, and the first tenant-scoped business-resource endpoints. It is not deployed or applied to the production database. The frontend still contains Supabase-backed paths for modules not yet migrated; this work does not complete the Supabase business-data migration.
 
 ## Endpoints
 
@@ -27,7 +27,7 @@ The API requires these server-side settings at startup:
 - `OIDC_JWKS_URL=https://auth.synexistech.co.zw/oauth/v2/keys`
 - `OIDC_AUDIENCE=<confirmed audience from the registered application>`
 
-The verifier only permits RS256 and ES256, requires `iss`, `aud`, `exp`, and `sub`, and verifies the signature against remote JWKS. The ID token subject is the identity key; email is never used to provision or resolve an identity. Browser sessions are encrypted at rest. For invitation acceptance, the API may request OIDC UserInfo over HTTPS, requires its `sub` to match the verified ID token, and uses only an `email_verified: true` claim. UserInfo redirects are rejected. A bearer-token request may use an email only when it is a signed `email_verified: true` claim.
+The verifier only permits RS256 and ES256, requires `iss`, `aud`, `exp`, and `sub`, and verifies the signature against remote JWKS. The ID token subject is the identity key; email is never used to provision or resolve an identity. Invalid tokens return a generic 401. Issuer and JWKS URLs must use HTTPS. Browser sessions are encrypted at rest. For invitation acceptance, the API may request OIDC UserInfo over HTTPS, requires its `sub` to match the verified ID token, and uses only an `email_verified: true` claim. UserInfo redirects are rejected. A bearer-token request may use an email only when it is a signed `email_verified: true` claim. Never put a client secret in frontend code; the browser uses Authorization Code with PKCE.
 
 ## Browser OIDC login
 
@@ -37,11 +37,11 @@ The confidential Web client ID/secret, callback URI, frontend origin, post-logou
 
 ## Database migration boundary
 
-`migrations/001_oidc_identity_tenant_foundation.sql` creates the separate `workspace_auth` identity, organization, and membership foundation. `migrations/002_organization_administration.sql` adds role definitions and administrator-checked member/invitation/audit functions. `migrations/003_business_operations.sql` adds tenant-scoped projects, milestones, tasks, comments, opportunities, and finance entries with row-level security, verified member assignment checks, optimistic versions, and actor-attributed audit triggers. Each migration is additive and expects a schema-owner role; never apply it using `synexis_app`. Integration SQL tests 001–003 are intended for disposable PostgreSQL only.
+`migrations/001_oidc_identity_tenant_foundation.sql` creates the separate `workspace_auth` identity, organization, and membership foundation. `migrations/002_organization_administration.sql` adds role definitions and administrator-checked member/invitation/audit functions. `migrations/003_business_operations.sql` adds tenant-scoped projects, milestones, tasks, comments, opportunities, and finance entries with row-level security, verified member assignment checks, optimistic versions, and actor-attributed audit triggers. Each migration is additive, expects a reviewed schema-owner role, and must never be applied using `synexis_app`. Migration and integration SQL tests are intended for disposable PostgreSQL only.
 
 The seeded roles include `organization_admin`, `manager`, `finance_manager`, `finance_viewer`, and `member`. The feature branch currently wires list/create/update flows for projects, tasks, opportunities, and finance into the ZITADEL session-backed frontend. It does not yet implement project milestones/comments screens, full edit/archive workflows, finance budgets/invoices/reporting, dashboard summaries, management settings, QA, decisions, approvals, notifications, or email delivery. Those remain incomplete and must not be treated as deployed capabilities.
 
-The migrations do not convert or drop Supabase tables, apply to Supabase, or modify the currently deployed database. Existing migrations refer to Supabase `auth.users`, `auth.uid()`, and roles; do not apply them unchanged to Oracle PostgreSQL. Initial organization/member provisioning must remain disabled until each intended person's subject has been confirmed through that person's authenticated Workspace Hub session and the production migration/API revision has passed review and testing.
+The migration set does not convert or drop Supabase tables, apply to Supabase, or modify the currently deployed database. Existing Supabase migrations refer to `auth.users`, `auth.uid()`, and Supabase roles; do not apply them unchanged to Oracle PostgreSQL. The migrations refuse execution under the runtime role or an unsafe superuser/BYPASSRLS context. Initial organization/member provisioning must remain disabled until each intended person's subject has been confirmed through that person's authenticated Workspace Hub session and the production migration/API revision has passed review and testing. The Oracle endpoints cover only the first shared modules; Supabase-backed business data remains unmigrated.
 
 ## Oracle deployment configuration
 

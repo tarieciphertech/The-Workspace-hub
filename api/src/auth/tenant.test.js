@@ -115,7 +115,6 @@ test('rolls back and releases the connection when a tenant query fails', async (
   assert.equal(statements.at(-1), 'ROLLBACK');
   assert.equal(released, true);
 });
-
 test('denies a member when its role lacks the requested module permission', async () => {
   const statements = [];
   let operationCalled = false;

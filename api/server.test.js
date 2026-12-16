@@ -49,8 +49,13 @@ test('API root is an intentional JSON endpoint and does not redirect into the fr
   assert.equal(response.headers.get('content-type')?.includes('application/json'), true);
   assert.deepEqual((await response.json()).endpoints, [
     '/health', '/health/ready', '/auth/login', '/auth/callback', '/auth/session', '/auth/logout',
-    '/v1/me', '/v1/organizations/:organizationId', '/v1/organizations/:organizationId/members',
-    '/v1/organizations/:organizationId/invitations', '/v1/invitations/accept', '/v1/organizations/:organizationId/audit'
+    '/v1/me', '/v1/organizations/:organizationId',
+    '/v1/organizations/:organizationId/resources/:resource',
+    '/v1/organizations/:organizationId/resources/:resource/:id',
+    '/v1/organizations/:organizationId/members', '/v1/organizations/:organizationId/members/:subject',
+    '/v1/organizations/:organizationId/invitations', '/v1/organizations/:organizationId/invitations/:invitationId',
+    '/v1/organizations/:organizationId/assignees', '/v1/organizations/:organizationId/audit',
+    '/v1/invitations/accept'
   ]);
 });
 

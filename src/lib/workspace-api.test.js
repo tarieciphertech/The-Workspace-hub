@@ -33,7 +33,6 @@ test('unexpected authorization failures fail closed', async () => {
   }));
   await assert.rejects(api.getAccess(), /access was denied/);
 });
-
 test('business module requests use the server session cookie and serialize only requested records', async () => {
   const requests = [];
   const api = createWorkspaceApi('https://api.example.test', async (url, options) => {
