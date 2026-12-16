@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test src/auth/*.test.js server.test.js"
+    "test": "node --test src/auth/*.test.js src/email/*.test.js server.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",

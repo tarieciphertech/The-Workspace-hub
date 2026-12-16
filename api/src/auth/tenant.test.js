@@ -41,6 +41,7 @@ test('starts a transaction, rechecks membership, then sets transaction-local con
       if (sql.startsWith('SELECT * FROM workspace_auth.authorize_membership')) {
         return { rows: [membership] };
       }
+      if (sql.includes('has_current_permission')) return { rows: [{ allowed: true }] };
       if (sql.startsWith('SELECT id, slug, display_name')) {
         return { rows: [{ id: membership.organization_id, slug: 'synexis', display_name: 'Synexis' }] };
       }
@@ -59,7 +60,9 @@ test('starts a transaction, rechecks membership, then sets transaction-local con
   assert.deepEqual(statements[0], { sql: 'BEGIN', args: [] });
   assert.deepEqual(statements[1].args, [identity.issuer, identity.subject, membership.organization_id]);
   assert.match(statements[2].sql, /set_config\('app\.user_id', \$1, true\)/);
-  assert.deepEqual(statements[2].args, [membership.user_id, membership.organization_id]);
+  assert.deepEqual(statements[2].args, [membership.user_id, membership.organization_id, identity.issuer, identity.subject]);
+  assert.match(statements[3].sql, /has_current_permission/);
+  assert.deepEqual(statements[3].args, ['organization.read']);
   assert.equal(statements.at(-1).sql, 'COMMIT');
   assert.equal(released, true);
 });
@@ -98,6 +101,7 @@ test('rolls back and releases the connection when a tenant query fails', async (
     async query(sql) {
       statements.push(sql);
       if (sql.startsWith('SELECT * FROM workspace_auth.authorize_membership')) return { rows: [membership] };
+      if (sql.includes('has_current_permission')) return { rows: [{ allowed: true }] };
       if (sql === 'SELECT broken') throw new Error('database failure');
       return { rows: [] };
     },
@@ -110,4 +114,24 @@ test('rolls back and releases the connection when a tenant query fails', async (
   );
   assert.equal(statements.at(-1), 'ROLLBACK');
   assert.equal(released, true);
+});
+
+test('denies a member when its role lacks the requested module permission', async () => {
+  const statements = [];
+  let operationCalled = false;
+  const client = {
+    async query(sql) {
+      statements.push(sql);
+      if (sql.startsWith('SELECT * FROM workspace_auth.authorize_membership')) return { rows: [membership] };
+      if (sql.includes('has_current_permission')) return { rows: [{ allowed: false }] };
+      return { rows: [] };
+    },
+    release() {}
+  };
+  await assert.rejects(
+    withTenantTransaction({ async connect() { return client; } }, identity, membership.organization_id, async () => { operationCalled = true; }, 'finance.manage'),
+    MembershipDeniedError
+  );
+  assert.equal(operationCalled, false);
+  assert.equal(statements.at(-1), 'ROLLBACK');
 });
