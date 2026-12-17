@@ -57,6 +57,14 @@ test('unexpected authorization failures fail closed', async () => {
   }));
   await assert.rejects(api.getAccess(), /access was denied/);
 });
+
+test('legacy identity provisioning errors do not become a pending sign-in state', async () => {
+  const api = createWorkspaceApi('https://api.example.test', async () => ({
+    status: 403, ok: false, async json() { return { error: 'identity_not_provisioned' }; }
+  }));
+  await assert.rejects(api.getAccess(), /access was denied/);
+});
+
 test('business module requests use the server session cookie and serialize only requested records', async () => {
   const requests = [];
   const api = createWorkspaceApi('https://api.example.test', async (url, options) => {

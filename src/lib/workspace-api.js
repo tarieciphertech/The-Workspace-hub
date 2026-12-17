@@ -31,8 +31,6 @@ export function createWorkspaceApi(base, fetchImpl = fetch) {
       });
       if (response.status === 401) return { status: 'unauthenticated' };
       if (response.status === 403) {
-        const result = await response.json().catch(() => ({}));
-        if (result.error === 'identity_not_provisioned') return { status: 'pending' };
         throw new Error('Workspace access was denied');
       }
       if (!response.ok) throw new Error('Could not check Workspace Hub access');
