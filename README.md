@@ -67,12 +67,12 @@ Oracle is the selected hosting and database platform; Supabase is no longer the 
 1. Keep the current Oracle host and its existing services intact; do not rebuild the host.
 2. Deploy Synexis as a separately named service with its own environment file, network rules, domain/HTTPS configuration and logs.
 3. Use a dedicated PostgreSQL database and database role for Synexis, separate from all other applications and credentials.
-4. Review and test the server-side API and authentication/authorization before production use. This branch implements the identity, membership, organization administration, audit, and first shared business-resource endpoints; it is not deployed.
-5. Apply only reviewed, additive Oracle PostgreSQL migrations through an approved production change process. Migrations 001–003 in this branch provide the first identity/organization and business-resource schema; the legacy Supabase-specific `auth.users`, `auth.uid()`, policies, and RPC patterns must not be copied or applied to Oracle unchanged. This PR does not apply migrations to production or finish migrating all Supabase business data.
+4. The profile-only identity API is deployed and an existing-user sign-in is verified. Organization data and administrative features remain unavailable until their production authorization is configured and verified.
+5. Apply only reviewed, additive Oracle PostgreSQL migrations through an approved production change process. Migration 001 provides the deployed identity/session foundation; migrations 002–003 in this branch define organization administration and business-resource schemas but are not part of this sign-in rollout. The legacy Supabase-specific `auth.users`, `auth.uid()`, policies, and RPC patterns must not be copied or applied to Oracle unchanged. This work does not finish migrating Supabase business data.
 6. Configure encrypted/off-host backups and test a restore before production data is entered.
 7. Verify that existing services remain healthy and test with separate partner accounts before launch.
 
-The API and OIDC implementation exist in this branch but are **not production configured or deployed**. The selected API hostname is `api.workspace.synexistech.co.zw`; its DNS/TLS/proxy route, ZITADEL Web-client settings, and verified token audience still need verification. Only the first shared modules use the Oracle API; do not treat this work as a completed Supabase business-data migration.
+The profile-only API is deployed at `https://api.workspace.synexistech.co.zw` and uses the existing ZITADEL Web-client configuration. The user profile is available without an organization membership; the API does not automatically provision or link users. Do not treat this as a completed Supabase business-data migration or as authorization for organization data and administrative functions.
 
 See [`docs/ZITADEL_OIDC.md`](docs/ZITADEL_OIDC.md) for the callback architecture, exact post-logout URI, required environment variables, and deployment blockers.
 

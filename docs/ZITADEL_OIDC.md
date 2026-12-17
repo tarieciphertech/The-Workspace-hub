@@ -72,7 +72,7 @@ No OIDC secret, access token, refresh token, or encryption key belongs in a `VIT
 
 The additive `api/migrations/001_oidc_identity_tenant_foundation.sql` migration creates the encrypted short-lived OIDC transaction/session table and grants the runtime role only table CRUD in addition to its identity-resolution grants. It was applied to Oracle PostgreSQL before this API rollout after disposable-database verification. It does not modify or remove Supabase data or migrations.
 
-The profile-only API release is deployed and reachable over HTTPS. The API-only egress bridge provides ZITADEL discovery/token-exchange access while PostgreSQL remains on its original internal network. A live existing-user login, profile response, and restricted-route denial still need browser verification; mock-provider tests alone do not prove a production login.
+The profile-only API release is deployed and reachable over HTTPS. The API-only egress bridge provides ZITADEL discovery/token-exchange access while PostgreSQL remains on its original internal network. A fresh existing-user login was verified in production: the profile displays the name and email from subject-matched UserInfo, with email verification accurately shown as unasserted. A zero-membership organization request returned 403. The admin invitation-list endpoint returned 500 without data, so administrative functions must remain unavailable pending follow-up.
 
 Production setup, after the API hostname has valid DNS/TLS and the proxy route is reviewed:
 
@@ -96,4 +96,4 @@ npm test
 npm run build
 ```
 
-The OIDC tests mock ZITADEL endpoints and keys. They do not replace a live integration test against the registered production Web application. The API and public origin are deployed, but the live existing-user sign-in and profile flow remains unverified.
+The OIDC tests mock ZITADEL endpoints and keys; the production login was also verified with an existing Synexis account. CI passed the API tests, frontend build, and disposable-PostgreSQL migration checks. Local frontend tests (15/15), API tests (58/58), and `npm run build` passed.

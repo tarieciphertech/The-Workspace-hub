@@ -1,8 +1,8 @@
 # Oracle API deployment and operations
 
-The profile-only sign-in API release `workspace-hub-api:codex-profile-access-e0b90da` is running in production. Its container is healthy, publishes only `127.0.0.1:4000`, and reaches ZITADEL through the API-only `workspace-hub-api-egress` bridge. Both local and public `/health/ready` checks returned HTTP 200 after deployment. The discovery endpoint returned HTTP 200 from inside the API container.
+The profile-only sign-in API release `workspace-hub-api:codex-profile-unverified-email-a535efd` is running in production. Its container is healthy, publishes only `127.0.0.1:4000`, and reaches ZITADEL through the API-only `workspace-hub-api-egress` bridge. Both local and public `/health/ready` checks returned HTTP 200 after deployment. The discovery endpoint returned HTTP 200 from inside the API container. A fresh existing-user login displayed the user's name and email on My Profile; the email was explicitly marked as not asserted by ZITADEL.
 
-The database remains healthy on the existing internal network only. No database, volume, migration, Nginx, or other service was changed for this API rollout. Live browser sign-in and a production user's profile/authorization behavior have not yet been verified.
+The database remains healthy on the existing internal network only. No database, volume, migration, Nginx, or other service was changed for this API rollout. A live organization-data request returned 403 for the zero-membership session. An administrative invitation-list request returned 500 without data; administration must remain disabled until this endpoint returns a verified authorization denial and the required permission configuration is deployed.
 
 ## Repository inspection
 
