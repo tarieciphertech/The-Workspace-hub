@@ -48,6 +48,30 @@ BEGIN
   END;
 
   BEGIN
+    PERFORM * FROM workspace_auth.admin_list_invitations(
+      'https://auth.synexistech.co.zw', 'unprovisioned-subject', '22222222-2222-4222-8222-222222222222'
+    );
+    RAISE EXCEPTION 'unprovisioned identity must not read invitations';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM * FROM workspace_auth.admin_list_invitations(
+      'https://auth.synexistech.co.zw', 'member-subject', '22222222-2222-4222-8222-222222222222'
+    );
+    RAISE EXCEPTION 'ordinary member must not read invitations';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM * FROM workspace_auth.admin_list_invitations(
+      'https://auth.synexistech.co.zw', 'admin-subject', '33333333-3333-4333-8333-333333333333'
+    );
+    RAISE EXCEPTION 'administrator of another organization must not read invitations';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
     PERFORM * FROM workspace_auth.admin_set_membership(
       'https://auth.synexistech.co.zw', 'member-subject',
       'https://auth.synexistech.co.zw', 'admin-subject',
@@ -96,6 +120,10 @@ BEGIN
     '22222222-2222-4222-8222-222222222222', 'Invitee@Example.test', 'member', v_hash
   );
   IF v_invitation IS NULL THEN RAISE EXCEPTION 'invitation should be created'; END IF;
+  SELECT count(*) INTO v_count FROM workspace_auth.admin_list_invitations(
+    'https://auth.synexistech.co.zw', 'admin-subject', '22222222-2222-4222-8222-222222222222'
+  );
+  IF v_count <> 1 THEN RAISE EXCEPTION 'authorized administrator should list the pending invitation'; END IF;
 
   BEGIN
     PERFORM * FROM workspace_auth.accept_invitation(

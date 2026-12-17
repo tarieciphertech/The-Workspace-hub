@@ -80,6 +80,82 @@ test('member administration delegates authorization and identity resolution to t
   assert.equal((await response.json()).members[0].role, 'organization_admin');
 });
 
+test('invitation listing requires authentication and sends the verified issuer, subject, and organization to PostgreSQL', async (t) => {
+  const calls = [];
+  const pool = { async query(sql, args) {
+    calls.push({ sql, args });
+    return { rows: [{ id: '55555555-5555-4555-8555-555555555555', email: 'invitee@example.test' }] };
+  } };
+  const baseUrl = await startApp(t, pool);
+  const unauthenticated = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`);
+  assert.equal(unauthenticated.status, 401);
+  assert.deepEqual(await unauthenticated.json(), { error: 'unauthorized' });
+  assert.equal(calls.length, 0);
+
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  assert.equal(response.status, 200);
+  assert.match(calls[0].sql, /workspace_auth\.admin_list_invitations/);
+  assert.deepEqual(calls[0].args, [identity.issuer, identity.subject, organizationId]);
+  assert.deepEqual((await response.json()).invitations, [
+    { id: '55555555-5555-4555-8555-555555555555', email: 'invitee@example.test' }
+  ]);
+});
+
+test('unprovisioned identities and ordinary members are denied invitation listing without database details', async (t) => {
+  const calls = [];
+  const identities = new Map([
+    ['Bearer unprovisioned-token', 'unprovisioned-subject'],
+    ['Bearer member-token', 'member-subject']
+  ]);
+  const requireIdentity = (req, res, next) => {
+    const subject = identities.get(req.headers.authorization);
+    if (!subject) return res.status(401).json({ error: 'unauthorized' });
+    req.identity = { ...identity, subject };
+    return next();
+  };
+  const pool = { async query(sql, args) {
+    calls.push({ sql, args });
+    throw Object.assign(new Error('private database detail'), { code: '42501' });
+  } };
+  const baseUrl = await startApp(t, pool, requireIdentity);
+
+  for (const [authorization, subject] of identities) {
+    const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
+      headers: { authorization }
+    });
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { error: 'organization_admin_required' });
+    assert.deepEqual(calls.at(-1).args, [identity.issuer, subject, organizationId]);
+  }
+  assert.equal(calls.length, 2);
+});
+
+test('missing admin database functions return a sanitized unavailable response, not an authorization denial', async (t) => {
+  const pool = { async query() {
+    throw Object.assign(new Error('schema detail must not be exposed'), { code: '42883' });
+  } };
+  const baseUrl = await startApp(t, pool);
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'administration_unavailable' });
+});
+
+test('unexpected invitation-list database errors stay generic and do not leak details', async (t) => {
+  const pool = { async query() {
+    throw Object.assign(new Error('private database detail'), { code: 'XX000' });
+  } };
+  const baseUrl = await startApp(t, pool);
+  const response = await fetch(`${baseUrl}/v1/organizations/${organizationId}/invitations`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: 'administration_request_failed' });
+});
+
 test('member role changes are denied when database authorization rejects the actor', async (t) => {
   const pool = { async query() { const error = new Error('denied'); error.code = '42501'; throw error; } };
   const baseUrl = await startApp(t, pool);

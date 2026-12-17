@@ -72,6 +72,9 @@ function sendAdminError(error, res) {
   switch (error?.code) {
     case '42501': return res.status(403).json({ error: 'organization_admin_required' });
     case 'P0002': return res.status(404).json({ error: 'organization_target_not_found' });
+    case '42883':
+      console.error(JSON.stringify({ event: 'admin_database_function_unavailable', sqlState: error.code }));
+      return res.status(503).json({ error: 'administration_unavailable' });
     case '22023':
     case '23514': return res.status(400).json({ error: 'invalid_administration_request' });
     case '23505': return res.status(409).json({ error: 'membership_or_invitation_conflict' });
