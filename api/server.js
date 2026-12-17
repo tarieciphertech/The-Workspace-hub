@@ -165,17 +165,13 @@ export function createApp({ pool, requireIdentity, oidcFlow = null }) {
   app.get('/v1/me', requireIdentity, async (req, res, next) => {
     try {
       const memberships = await resolveWorkspaceIdentity(pool, req.identity);
-      if (memberships.length === 0) {
-        return res.status(403).json({ error: 'identity_not_provisioned' });
-      }
-
-      await pool.query(
-        'SELECT workspace_auth.update_identity_profile($1, $2, $3, $4, $5)',
-        [req.identity.issuer, req.identity.subject, req.identity.displayName || null, req.identity.email || null, req.identity.emailVerified === true]
-      );
-
       return res.status(200).json({
         identity: { issuer: req.identity.issuer, subject: req.identity.subject },
+        profile: {
+          displayName: req.identity.displayName || null,
+          email: req.identity.emailVerified === true ? req.identity.email : null,
+          emailVerified: req.identity.emailVerified === true
+        },
         memberships
       });
     } catch (error) {

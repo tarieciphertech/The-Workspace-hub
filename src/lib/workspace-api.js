@@ -37,7 +37,12 @@ export function createWorkspaceApi(base, fetchImpl = fetch) {
       }
       if (!response.ok) throw new Error('Could not check Workspace Hub access');
       const result = await response.json();
-      return { status: 'active', memberships: Array.isArray(result.memberships) ? result.memberships : [] };
+      const memberships = Array.isArray(result.memberships) ? result.memberships : [];
+      return {
+        status: memberships.length ? 'active' : 'basic',
+        profile: result.profile || null,
+        memberships
+      };
     },
     async listResource(organizationId, resource, query = {}) {
       const params = new URLSearchParams(query);

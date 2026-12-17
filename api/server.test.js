@@ -18,12 +18,17 @@ function testIdentity(req, res, next) {
   if (req.headers.authorization !== 'Bearer test-token') {
     return res.status(401).json({ error: 'unauthorized' });
   }
-  req.identity = identity;
+  req.identity = {
+    ...identity,
+    displayName: 'Verified User',
+    email: 'verified@example.test',
+    emailVerified: true
+  };
   return next();
 }
 
-async function startApp(t, pool) {
-  const server = createApp({ pool, requireIdentity: testIdentity }).listen(0, '127.0.0.1');
+async function startApp(t, pool, requireIdentity = testIdentity) {
+  const server = createApp({ pool, requireIdentity }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     server.closeAllConnections();
@@ -107,7 +112,12 @@ test('invitation creation stores only a token hash and returns a one-time no-sto
 test('invitation acceptance requires server-verified email and never trusts request identity fields', async (t) => {
   let queried = false;
   const pool = { async query() { queried = true; return { rows: [] }; } };
-  const baseUrl = await startApp(t, pool);
+  const baseUrl = await startApp(t, pool, (req, res, next) => {
+    testIdentity(req, res, () => {
+      req.identity = { ...req.identity, emailVerified: false };
+      next();
+    });
+  });
   const response = await fetch(`${baseUrl}/v1/invitations/accept`, {
     method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
     body: JSON.stringify({ token: 'x'.repeat(43), email: 'victim@example.test', subject: 'attacker-subject' })
@@ -165,9 +175,7 @@ test('returns only memberships resolved by issuer and subject', async (t) => {
         assert.deepEqual(args, [identity.issuer, identity.subject]);
         return { rows: [membership] };
       }
-      assert.match(sql, /workspace_auth\.update_identity_profile/);
-      assert.deepEqual(args, [identity.issuer, identity.subject, null, null, false]);
-      return { rows: [{ update_identity_profile: false }] };
+      throw new Error(`Unexpected query: ${sql}`);
     }
   };
   const baseUrl = await startApp(t, pool);
@@ -175,6 +183,7 @@ test('returns only memberships resolved by issuer and subject', async (t) => {
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     identity,
+    profile: { displayName: 'Verified User', email: 'verified@example.test', emailVerified: true },
     memberships: [{
       userId: membership.user_id,
       organizationId,
@@ -185,7 +194,7 @@ test('returns only memberships resolved by issuer and subject', async (t) => {
   });
 });
 
-test('denies an authenticated identity without a provisioned organization membership', async (t) => {
+test('returns the verified profile to an authenticated identity without a membership', async (t) => {
   const pool = {
     async query(sql, args) {
       assert.match(sql, /workspace_auth\.resolve_identity/);
@@ -195,8 +204,52 @@ test('denies an authenticated identity without a provisioned organization member
   };
   const baseUrl = await startApp(t, pool);
   const response = await fetch(`${baseUrl}/v1/me`, { headers: { authorization: 'Bearer test-token' } });
-  assert.equal(response.status, 403);
-  assert.deepEqual(await response.json(), { error: 'identity_not_provisioned' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    identity,
+    profile: { displayName: 'Verified User', email: 'verified@example.test', emailVerified: true },
+    memberships: []
+  });
+});
+
+test('profile-only access does not authorize organization data or administration', async (t) => {
+  const statements = [];
+  const client = {
+    async query(sql) {
+      statements.push(sql);
+      if (sql.startsWith('SELECT * FROM workspace_auth.authorize_membership')) return { rows: [] };
+      return { rows: [] };
+    },
+    release() {}
+  };
+  const pool = {
+    async query(sql, args) {
+      if (sql.includes('workspace_auth.resolve_identity')) {
+        assert.deepEqual(args, [identity.issuer, identity.subject]);
+        return { rows: [] };
+      }
+      if (sql.includes('workspace_auth.admin_list_members')) {
+        throw Object.assign(new Error('forbidden'), { code: '42501' });
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    async connect() { return client; }
+  };
+  const baseUrl = await startApp(t, pool);
+  const profile = await fetch(`${baseUrl}/v1/me`, { headers: { authorization: 'Bearer test-token' } });
+  const records = await fetch(`${baseUrl}/v1/organizations/${organizationId}/resources/finance`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  const members = await fetch(`${baseUrl}/v1/organizations/${organizationId}/members`, {
+    headers: { authorization: 'Bearer test-token' }
+  });
+  assert.equal(profile.status, 200);
+  assert.equal(records.status, 403);
+  assert.deepEqual(await records.json(), { error: 'organization_access_denied' });
+  assert.equal(members.status, 403);
+  assert.deepEqual(await members.json(), { error: 'organization_admin_required' });
+  assert.equal(statements.some((sql) => sql.startsWith('SELECT count(*) FROM workspace_auth.finance_entries')), false);
+  assert.equal(statements.at(-1), 'ROLLBACK');
 });
 
 test('denies an organization selector without membership and never queries tenant data', async (t) => {

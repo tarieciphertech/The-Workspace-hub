@@ -14,7 +14,7 @@ export function getWorkspaceAuthState({ zitadelConfigured, loading, session, acc
     if (!session?.authenticated) return 'sign-in';
     if (!access || access.status === 'loading') return 'checking-access';
     if (access.status === 'unauthenticated') return 'sign-in';
-    if (access.status === 'pending') return 'access-pending';
+    if (access.status === 'basic') return 'workspace-basic';
     if (access.status === 'active') return 'workspace-connected';
     return 'access-error';
   }

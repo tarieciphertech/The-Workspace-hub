@@ -20,7 +20,7 @@ The callback returns a successful login to the frontend root. GitHub Pages direc
 
 The API root `GET /` intentionally returns JSON endpoint metadata; it does not redirect to the frontend or initiate authentication. Nginx proxies the API hostname to the API service. Users start authentication from the frontend's explicit Sign in action, which navigates to `/auth/login`.
 
-When `VITE_API_BASE_URL` is configured, the frontend uses ZITADEL as its sole sign-in path and restores the opaque API session before checking `GET /v1/me`. It does not require a parallel Supabase login. An identity without a provisioned membership receives an access-pending screen. A valid membership currently receives a notice that business modules have not migrated; the frontend does not render local preview records as shared company data. Browser-local preview mode is restricted to development builds with no configured authentication provider.
+When `VITE_API_BASE_URL` is configured, the frontend uses ZITADEL as its sole sign-in path and restores the opaque API session before checking `GET /v1/me`. It does not require a parallel Supabase login. Every verified session can reach the basic Workspace Hub interface and its own identity profile, including when no local identity or organization membership is provisioned. That profile-only state does not expose company records or administrative functions. Organization routes still require an exact issuer-and-subject identity mapping, an active membership, and the required database permission. Browser-local preview mode is restricted to development builds with no configured authentication provider.
 
 ## Flow and session security
 

@@ -6,7 +6,7 @@ This isolated API provides ZITADEL browser authentication, PostgreSQL-backed org
 
 - `GET /health` — process health check; no database details are exposed.
 - `GET /health/ready` — checks PostgreSQL connectivity and returns only readiness status.
-- `GET /v1/me` — requires a verified bearer token or a valid server-side OIDC session and returns memberships resolved from the local identity database. Identities without a provisioned active membership receive `403`.
+- `GET /v1/me` — requires a verified bearer token or valid server-side OIDC session and returns the caller's verified identity profile plus memberships resolved only by exact issuer and subject. An authenticated identity with no active membership receives profile-only access and an empty membership list.
 - `GET /v1/organizations/:organizationId` — treats the path ID only as a requested organization, then rechecks membership inside a transaction before setting transaction-local tenant context and selecting the RLS-protected organization row.
 - `GET /v1/organizations/:organizationId/members` — lists issuer/subject membership records only after a database permission check.
 - `PATCH /v1/organizations/:organizationId/members/:subject` — assigns a defined role or suspends/reactivates a member. Database functions enforce the active administrator role and protect the last active administrator.
@@ -17,7 +17,7 @@ This isolated API provides ZITADEL browser authentication, PostgreSQL-backed org
 - `PATCH /v1/organizations/:organizationId/resources/{projects|tasks|opportunities|finance}/:id` — updates a record using optimistic version checks; updates generate audit records.
 - `GET /v1/organizations/:organizationId/assignees` — returns active members' issuer-scoped subjects and display names after `members.read` authorization.
 
-There is no automatic account or membership provisioning. A valid ZITADEL identity without an explicit local membership is denied.
+There is no automatic account or membership provisioning. A valid ZITADEL identity without an explicit local membership can access only its own verified session profile. Organization data and administrative operations continue to require active membership and database-enforced permissions.
 
 ## OIDC verifier and verified profile claims
 

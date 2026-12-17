@@ -21,6 +21,12 @@ body{background:radial-gradient(ellipse at 80% 0%,rgba(111,38,169,.11),transpare
 .panel{background:linear-gradient(145deg,rgba(26,18,34,.98),rgba(19,13,25,.98));border-color:#352440;box-shadow:0 14px 38px rgba(0,0,0,.13)}
 .button.primary{background:linear-gradient(115deg,#9b4bed,#6f25b7);box-shadow:0 5px 18px #8a35e82e}
 .button.primary:hover{filter:brightness(1.12);transform:translateY(-1px)}
+.profile-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px;padding:20px}
+.profile-details>div{display:grid;gap:7px;align-content:start}
+.profile-details span{font-size:10px;color:#8795aa}
+.profile-details strong{font-size:12px;color:#e8edf6;overflow-wrap:anywhere}
+.profile-access-note{display:flex;align-items:flex-start;gap:10px;padding:14px 20px;border-top:1px solid #352440;color:#c9b8d8;font-size:11px;line-height:1.6}
+.profile-access-note svg{flex-shrink:0;color:#d8b4ff}
 .nav-item{transition:background .2s ease,color .2s ease,transform .2s ease}
 .nav-item:hover{background:#24152f;transform:translateX(2px)}
 .nav-item.active{background:linear-gradient(90deg,rgba(138,53,232,.22),rgba(138,53,232,.07));box-shadow:inset 2px 0 #b46cff}

@@ -3,7 +3,8 @@ import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, BriefcaseBusiness,
   Building2, CalendarClock, CheckCircle2, ChevronDown, CircleHelp, ClipboardCheck,
   DollarSign, FileCheck2, FolderKanban, LayoutDashboard, ListTodo, LogOut, Menu, Plus,
-  Search, Settings2, ShieldCheck, Target, Users, X, Zap, ClipboardList, History
+  Search, Settings2, ShieldCheck, Target, Users, X, Zap, ClipboardList, History,
+  UserRound
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { beginZitadelLogin, beginZitadelLogout, getWorkspaceAccess, getWorkspaceApi, getZitadelSession, isZitadelConfigured } from './lib/zitadel'
@@ -19,6 +20,7 @@ const NAV = [
   { id: 'decisions', label: 'Decisions', icon: FileCheck2, group: 'MANAGEMENT' },
   { id: 'governance', label: 'Approvals & audit', icon: ShieldCheck, group: 'MANAGEMENT' },
 ]
+const PROFILE_NAV = { id: 'profile', label: 'My profile', icon: UserRound, group: 'ACCOUNT' }
 const DEMO_TASKS = [
   { id: 'd1', title: 'Prepare school systems marketing plan', department: 'Growth & marketing', priority: 'high', status: 'in_progress', due_date: '2026-10-22', owner_name: 'Shelton' },
   { id: 'd2', title: 'Define software QA service packages', department: 'IT & quality', priority: 'high', status: 'todo', due_date: '2026-10-23', owner_name: 'Cipher' },
@@ -130,12 +132,23 @@ export default function App() {
   }, [session?.user?.id])
 
   useEffect(() => {
-    if (!isZitadelConfigured || zitadelAccess?.status !== 'active' || !zitadelSession) return
+    if (!isZitadelConfigured || !['active', 'basic'].includes(zitadelAccess?.status) || !zitadelSession) return
     const membership = zitadelAccess.memberships?.[0]
-    if (!membership) return
+    const profile = zitadelAccess.profile || zitadelSession.user || {}
+    setUserProfile({
+      full_name: profile.displayName || profile.email || 'Synexis user',
+      email: profile.emailVerified === true ? profile.email : null,
+      role: membership?.role || 'user'
+    })
+    if (!membership) {
+      setOrganization(null)
+      setTasks([]); setLeads([]); setProjects([]); setDefects([]); setDecisions([])
+      setFinanceEntries([]); setApprovalRequests([]); setAuditEvents([]); setAssignees([])
+      setFinanceAuthorized(false)
+      return
+    }
     const org = { id: membership.organizationId, name: membership.organizationName, display_name: membership.organizationName }
     setOrganization(org)
-    setUserProfile({ full_name: zitadelSession.user?.displayName || zitadelSession.user?.email || 'Workspace member', role: membership.role })
     loadZitadelWorkspace(org.id)
   }, [zitadelAccess, zitadelSession])
 
@@ -347,7 +360,14 @@ export default function App() {
   const openLeads = leads.filter(lead => !['won', 'lost'].includes(lead.stage))
   const followUps = openLeads.filter(lead => lead.next_follow_up && lead.next_follow_up <= new Date().toISOString().slice(0, 10))
   const openDefects = defects.filter(defect => !['closed', 'wont_fix'].includes(defect.status))
-  const visibleNav = isZitadelConfigured ? NAV.filter(item => ['overview', 'tasks', 'growth', 'finance', 'projects'].includes(item.id)) : NAV
+  const hasOrganizationMembership = isZitadelConfigured &&
+    zitadelAccess?.status === 'active' &&
+    (zitadelAccess.memberships?.length || 0) > 0
+  const visibleNav = isZitadelConfigured
+    ? hasOrganizationMembership
+      ? [...NAV.filter(item => ['overview', 'tasks', 'growth', 'finance', 'projects'].includes(item.id)), PROFILE_NAV]
+      : [PROFILE_NAV]
+    : NAV
   const currentNav = visibleNav.find(item => item.id === active) || visibleNav[0]
   const filteredTasks = useMemo(() => tasks.filter(task => [task.title, task.department, task.priority, task.status, task.owner_name].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase())), [tasks, search])
 
@@ -360,7 +380,7 @@ export default function App() {
   })
   if (workspaceAuthState === 'loading') return <div className="loading-screen"><div className="loader-mark"><Zap size={24}/></div><span>Preparing your workspace…</span></div>
   if (isZitadelConfigured && workspaceAuthState === 'sign-in') return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Welcome back to Synexis.</h1><p className="muted">Sign in with your Synexis identity to check your workspace access.</p>{zitadelError && <div className="inline-error" role="alert">{zitadelError}</div>}<button type="button" className="button secondary zitadel-button" onClick={() => { try { setZitadelBusy(true); beginZitadelLogin() } catch { setZitadelBusy(false); setZitadelError('ZITADEL login is not configured correctly.') } }} disabled={zitadelBusy}>{zitadelBusy ? 'Opening secure sign-in…' : 'Continue with Synexis ID'} <ArrowRight size={16}/></button><div className="auth-foot"><ShieldCheck size={15}/> ZITADEL · Secure server-side session</div></div></div>
-  if (isZitadelConfigured && ['checking-access', 'access-pending', 'access-error'].includes(workspaceAuthState)) return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p>{workspaceAuthState === 'checking-access' && <><h1>Checking workspace access…</h1><p className="muted">Your identity is signed in. We are checking its organization membership.</p></>}{workspaceAuthState === 'access-pending' && <><h1>Access pending</h1><p className="muted">You are signed in as {zitadelSession?.user?.email || zitadelSession?.user?.displayName || 'a verified Synexis identity'}, but no active Workspace Hub membership is provisioned for this identity. Ask an organization administrator to provision your access.</p><div className="auth-foot"><ShieldCheck size={15}/> No company records are available until access is approved.</div></>}{workspaceAuthState === 'access-error' && <><h1>Workspace access unavailable</h1><p className="muted">We could not check your organization membership. Please retry or contact an administrator.</p>{zitadelError && <div className="inline-error" role="alert">{zitadelError}</div>}</>}<button type="button" className="button secondary zitadel-button" onClick={signOutZitadel} disabled={zitadelBusy}>{zitadelBusy ? 'Signing out…' : 'Sign out'} <LogOut size={16}/></button></div></div>
+  if (isZitadelConfigured && ['checking-access', 'access-error'].includes(workspaceAuthState)) return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p>{workspaceAuthState === 'checking-access' && <><h1>Checking workspace access…</h1><p className="muted">Your identity is signed in. We are loading your profile and organization memberships.</p></>}{workspaceAuthState === 'access-error' && <><h1>Workspace access unavailable</h1><p className="muted">We could not load your profile. Please retry or contact an administrator.</p>{zitadelError && <div className="inline-error" role="alert">{zitadelError}</div>}</>}<button type="button" className="button secondary zitadel-button" onClick={signOutZitadel} disabled={zitadelBusy}>{zitadelBusy ? 'Signing out…' : 'Sign out'} <LogOut size={16}/></button></div></div>
   if (!isZitadelConfigured && !isSupabaseConfigured && !previewMode) return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Sign-in is not configured</h1><p className="muted">This production site cannot load a shared workspace until its authentication service is configured. Browser preview data is disabled.</p></div></div>
   if (!isZitadelConfigured && isSupabaseConfigured && !session) return <div className="auth-page"><div className="auth-glow"/><div className="auth-card"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><p className="eyebrow">SYNEXIS TECHNOLOGIES · PRIVATE WORKSPACE</p><h1>Welcome back to Synexis.</h1><p className="muted">Sign in to continue to your company's operations hub.</p>{authError && <div className="inline-error">{authError}</div>}{zitadelError && <div className="inline-error">{zitadelError}</div>}{isSupabaseConfigured && <form onSubmit={signIn}><label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required /></label><Button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16}/></Button></form>}{isZitadelConfigured && <><button type="button" className="button secondary zitadel-button" onClick={() => { try { beginZitadelLogin() } catch { setZitadelError('ZITADEL login is not configured correctly.') } }} disabled={zitadelBusy}>Continue with Synexis ID</button><div className="auth-foot"><ShieldCheck size={15}/> ZITADEL · Secure server-side session</div></>}{zitadelSession && <div className="oidc-session-note">ZITADEL session restored. Workspace data still uses the existing Supabase integration until the API data migration is complete.<button type="button" onClick={signOutZitadel} disabled={zitadelBusy}>Sign out of ZITADEL</button></div>}</div></div>
 
@@ -369,8 +389,8 @@ export default function App() {
   return <div className="app-shell">
     <aside className={'sidebar ' + (mobileNav ? 'sidebar-open' : '')}>
       <div className="brand"><div className="brand-symbol"><img src="/Synexis%20Logo%20Extraction(2).png" alt="Synexis Technologies logo" /></div><div><strong>SYNEXIS</strong><small>TECHNOLOGIES · WORKSPACE</small></div><button className="mobile-close" onClick={() => setMobileNav(false)}><X size={18}/></button></div>
-      <div className="workspace-switch"><div className="org-avatar"><Building2 size={17}/></div><div><strong>{organization?.name || 'Synexis Technologies'}</strong><small>{demo ? 'Preview workspace' : 'Primary workspace'}</small></div><ChevronDown size={15}/></div>
-      <div className="nav-scroll">{['WORKSPACE', 'DELIVERY', 'MANAGEMENT'].map(group => { const items = visibleNav.filter(item => item.group === group); return items.length ? <div className="nav-group" key={group}><p>{group}</p>{items.map(item => { const Icon = item.icon; return <button key={item.id} className={'nav-item ' + (active === item.id ? 'active' : '')} onClick={() => { setActive(item.id); setMobileNav(false); setSearch('') }}><Icon size={17}/><span>{item.label}</span>{item.id === 'tasks' && activeTasks.length > 0 && <small>{activeTasks.length}</small>}</button> })}</div> : null })}</div>
+      <div className="workspace-switch"><div className="org-avatar"><Building2 size={17}/></div><div><strong>{organization?.name || (isZitadelConfigured && !hasOrganizationMembership ? 'Workspace Hub' : 'Synexis Technologies')}</strong><small>{demo ? 'Preview workspace' : isZitadelConfigured && !hasOrganizationMembership ? 'Profile access' : 'Primary workspace'}</small></div><ChevronDown size={15}/></div>
+      <div className="nav-scroll">{['WORKSPACE', 'DELIVERY', 'MANAGEMENT', 'ACCOUNT'].map(group => { const items = visibleNav.filter(item => item.group === group); return items.length ? <div className="nav-group" key={group}><p>{group}</p>{items.map(item => { const Icon = item.icon; return <button key={item.id} className={'nav-item ' + (currentNav.id === item.id ? 'active' : '')} onClick={() => { setActive(item.id); setMobileNav(false); setSearch('') }}><Icon size={17}/><span>{item.label}</span>{item.id === 'tasks' && activeTasks.length > 0 && <small>{activeTasks.length}</small>}</button> })}</div> : null })}</div>
       <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><ShieldCheck size={17}/></div><strong>One team. Clear ownership.</strong><p>Keep work, decisions and delivery visible to the partners.</p></div><button className="nav-item" onClick={() => setNotice('Synexis workspace settings will be enabled after company setup.')}><Settings2 size={17}/><span>Workspace settings</span></button><div className="user-card"><div className="avatar">{initials(userProfile?.full_name || 'Cipher')}</div><div className="user-meta"><strong>{userProfile?.full_name || 'Partner preview'}</strong><small>{titleCase(userProfile?.role || 'preview mode')}</small></div>{session ? <button className="icon-button" onClick={signOut} title="Sign out of Supabase"><LogOut size={16}/></button> : <span className="demo-dot" title="Preview mode"/>}{zitadelSession && <button className="icon-button" onClick={signOutZitadel} disabled={zitadelBusy} title="Sign out of Synexis ID"><LogOut size={16}/></button>}</div></div>
     </aside>
     {mobileNav && <button className="mobile-scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation"/>}
@@ -380,14 +400,15 @@ export default function App() {
         {loadError && <div className="notice error-notice"><span>{loadError}</span><button onClick={() => setLoadError('')}><X size={15}/></button></div>}
         {notice && <div className="notice"><CheckCircle2 size={16}/><span>{notice}</span><button onClick={() => setNotice('')}><X size={15}/></button></div>}
         {demo && <div className="preview-banner"><Zap size={16}/><div><strong>You're viewing a working preview</strong><span>Preview records stay in this browser only. They are not shared with partners; connect your separate company account later for secure shared data.</span></div><button onClick={() => setNotice('Shared sign-in and multi-device records will be enabled after the new company’s separate database account is connected.')}>Setup guide <ArrowRight size={14}/></button></div>}
-        {active === 'overview' && <Overview tasks={tasks} activeTasks={activeTasks} overdue={overdue} openLeads={openLeads} followUps={followUps} projects={projects} openDefects={openDefects} decisions={decisions} onCreate={openCreate} onNavigate={setActive} onTaskStatus={changeTaskStatus} showLegacyModules={!isZitadelConfigured}/>}
-        {active === 'tasks' && <TasksPage tasks={filteredTasks} search={search} setSearch={setSearch} onCreate={() => openCreate('task')} onStatus={changeTaskStatus}/>}
-        {active === 'growth' && <GrowthPage leads={leads} onCreate={() => openCreate('lead')} onStage={(record, stage) => updateBusinessRecord('opportunities', record, { stage }, setLeads)} />}
-        {active === 'finance' && <FinancePage entries={financeEntries} onCreate={() => openCreate('finance')} onStatus={(record, status) => updateBusinessRecord('finance', record, { status }, setFinanceEntries)} canManage={['organization_admin','finance_manager'].includes(userProfile?.role)} authorized={financeAuthorized} />}
-        {active === 'projects' && <ProjectsPage projects={projects} onCreate={() => openCreate('project')} onStatus={(record, status) => updateBusinessRecord('projects', record, { status }, setProjects)} />}
-        {active === 'qa' && <QaPage defects={defects} onCreate={() => openCreate('defect')} />}
-        {active === 'decisions' && <DecisionsPage decisions={decisions} onCreate={() => openCreate('decision')} />}
-        {active === 'governance' && <GovernancePage requests={approvalRequests} events={auditEvents} role={userProfile?.role || 'preview'} currentUserId={session?.user?.id} onRefresh={loadWorkspace} onRequests={setApprovalRequests} onNotice={setNotice} onError={setLoadError} organization={organization} session={session} />}
+        {currentNav.id === 'profile' && <ProfilePage profile={zitadelAccess?.profile || zitadelSession?.user} memberships={zitadelAccess?.memberships || []}/>}
+        {currentNav.id === 'overview' && <Overview tasks={tasks} activeTasks={activeTasks} overdue={overdue} openLeads={openLeads} followUps={followUps} projects={projects} openDefects={openDefects} decisions={decisions} onCreate={openCreate} onNavigate={setActive} onTaskStatus={changeTaskStatus} showLegacyModules={!isZitadelConfigured}/>}
+        {currentNav.id === 'tasks' && <TasksPage tasks={filteredTasks} search={search} setSearch={setSearch} onCreate={() => openCreate('task')} onStatus={changeTaskStatus}/>}
+        {currentNav.id === 'growth' && <GrowthPage leads={leads} onCreate={() => openCreate('lead')} onStage={(record, stage) => updateBusinessRecord('opportunities', record, { stage }, setLeads)} />}
+        {currentNav.id === 'finance' && <FinancePage entries={financeEntries} onCreate={() => openCreate('finance')} onStatus={(record, status) => updateBusinessRecord('finance', record, { status }, setFinanceEntries)} canManage={['organization_admin','finance_manager'].includes(userProfile?.role)} authorized={financeAuthorized} />}
+        {currentNav.id === 'projects' && <ProjectsPage projects={projects} onCreate={() => openCreate('project')} onStatus={(record, status) => updateBusinessRecord('projects', record, { status }, setProjects)} />}
+        {currentNav.id === 'qa' && <QaPage defects={defects} onCreate={() => openCreate('defect')} />}
+        {currentNav.id === 'decisions' && <DecisionsPage decisions={decisions} onCreate={() => openCreate('decision')} />}
+        {currentNav.id === 'governance' && <GovernancePage requests={approvalRequests} events={auditEvents} role={userProfile?.role || 'preview'} currentUserId={session?.user?.id} onRefresh={loadWorkspace} onRequests={setApprovalRequests} onNotice={setNotice} onError={setLoadError} organization={organization} session={session} />}
       </div>
       <footer className="app-footer"><span>Synexis Technologies <span className="footer-dot">•</span> Beyond the Expected.</span><span>{demo ? 'Browser-local preview · Not shared' : organization?.name || 'Workspace'} <span className="footer-dot">•</span> <ShieldCheck size={13}/> Private workspace</span></footer>
     </main>
@@ -405,6 +426,10 @@ export default function App() {
 }
 
 function PageHeader({ eyebrow, title, subtitle, action }) { return <div className="page-header"><div><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><p className="muted">{subtitle}</p></div>{action}</div> }
+function ProfilePage({ profile, memberships }) {
+  const hasVerifiedEmail = profile?.emailVerified === true && typeof profile.email === 'string'
+  return <><PageHeader eyebrow="YOUR ACCOUNT" title="My profile" subtitle="Your profile is based on the verified Synexis identity used for this session."/><section className="panel"><div className="profile-details"><div><span>Display name</span><strong>{profile?.displayName || 'Not provided'}</strong></div><div><span>Verified email</span><strong>{hasVerifiedEmail ? profile.email : 'Not provided by your identity provider'}</strong></div><div><span>Active organization memberships</span><strong>{memberships.length}</strong></div></div>{memberships.length === 0 && <div className="profile-access-note"><ShieldCheck size={17}/><span>You can use your profile while organization access is configured. Company records and administrative functions remain unavailable without an active membership and permission.</span></div>}</section></>
+}
 function Overview({ tasks, activeTasks, overdue, openLeads, followUps, projects, openDefects, decisions, onCreate, onNavigate, onTaskStatus, showLegacyModules }) {
   const recent = activeTasks.slice(0, 4)
   return <><PageHeader eyebrow="COMPANY PULSE" title="Good work starts with visibility." subtitle="Your shared view of priorities, delivery and the next actions that move the business forward." action={<Button onClick={() => onCreate('task')}><Plus size={16}/> New task</Button>}/>

@@ -2,11 +2,11 @@
 
 ## Delivery boundary
 
-The foundation is being prepared in a local worktree based on `feat/oracle-oidc-tenant-foundation`. The existing PR remains a draft, and the frontend, production database, and running authentication path have not been changed.
+The authentication foundation is merged on `main`. A healthy API endpoint or successful frontend deployment alone does not prove that a user completed ZITADEL sign-in; production readiness requires verifying the callback, restored session, own-profile access, and authorization denials with a real test identity.
 
 ## Authentication contract
 
-The API validates bearer JWTs using ZITADEL's HTTPS JWKS endpoint. It requires:
+The API accepts either a verified bearer JWT or an opaque server-side OIDC session. Bearer JWTs are validated using ZITADEL's HTTPS JWKS endpoint and require:
 
 - exact issuer: `https://auth.synexistech.co.zw`
 - the audience actually issued to the registered API client (still to be confirmed after client registration)
@@ -17,7 +17,7 @@ Expired, invalid-signature, wrong-issuer, wrong-audience, unsupported-algorithm,
 
 ## Authorization and tenant context
 
-The additive `workspace_auth` schema maps (`issuer`, `subject`) to a local user, then to active organizations and roles. There is no just-in-time account creation. A valid OIDC user without an explicitly provisioned active membership is denied.
+The additive `workspace_auth` schema maps the exact verified (`issuer`, `subject`) pair to a local user, then to active organizations and roles. There is no just-in-time account or membership creation and no email-based identity linking. Any valid OIDC session can read its own verified session profile from `GET /v1/me`; without a mapped active membership it receives no organization memberships and cannot access company records or administrative operations.
 
 An organization ID in a path is a requested selector only. The database rechecks (`issuer`, `subject`, organization ID) inside a transaction before the API sets `app.user_id` and `app.organization_id` with transaction-local `set_config(..., true)`. The protected organization query runs on that same transaction and is filtered by RLS. The connection is committed/rolled back and released before reuse.
 
@@ -25,13 +25,14 @@ The migration owner creates the identity tables; the `synexis_app` runtime role 
 
 ## Database migration boundary
 
-`api/migrations/001_oidc_identity_tenant_foundation.sql` is not applied. Review and test it in a disposable PostgreSQL database using a separate schema-owner role. It is designed to stop if the runtime role is missing or privileged. Do not apply the Supabase migrations unchanged: they use `auth.users`, `auth.uid()`, Supabase roles, and policies. Preserve those files until a data-preserving replacement and rollback plan has been reviewed.
+`api/migrations/001_oidc_identity_tenant_foundation.sql` is additive and is recorded as applied to the existing Oracle database in `docs/DEPLOYMENT_STATUS.md`. Do not reapply it or assume existing identity, user, organization, or membership rows; verify production state before any data change. Test any new migration in a disposable PostgreSQL database using a separate schema-owner role. Do not apply the Supabase migrations unchanged: they use `auth.users`, `auth.uid()`, Supabase roles, and policies. Preserve those files until a data-preserving replacement and rollback plan has been reviewed.
 
 ## Remaining integration gates
 
 - Sign in to ZITADEL once, register the Workspace Hub OIDC client, and confirm its client ID, callback URL, and access-token audience.
 - Test a live signed access token against the deployed JWKS, then test expired, wrong-issuer, wrong-audience, invalid-signature, and unsupported-algorithm tokens.
-- Provision local users and active memberships explicitly; verify a valid identity without membership receives 403.
+- Verify existing identities using exact issuer-and-subject mappings; do not infer links from an email or create users or memberships during login.
+- Verify a valid identity without membership can read its own profile, while organization data and administrative requests remain denied.
 - Add business API routes only after each query uses the authorized transaction context and RLS.
 - Test tenant A versus tenant B, pooled-connection reuse, role ownership/BYPASSRLS, and migration rollback.
 - Implement the frontend Authorization Code + PKCE replacement without a frontend secret. Remove Supabase authentication only after the whole path and data migration are implemented and tested.

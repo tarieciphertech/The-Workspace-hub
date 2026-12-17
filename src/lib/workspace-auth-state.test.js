@@ -19,13 +19,13 @@ test('unauthenticated users get a ZITADEL sign-in state', () => {
   assert.equal(getWorkspaceAuthState({ zitadelConfigured: true, loading: false, session: null }), 'sign-in');
 });
 
-test('authenticated identities without membership are access pending', () => {
+test('authenticated identities without membership get basic workspace access', () => {
   assert.equal(getWorkspaceAuthState({
     zitadelConfigured: true,
     loading: false,
     session: { authenticated: true },
-    access: { status: 'pending' }
-  }), 'access-pending');
+    access: { status: 'basic' }
+  }), 'workspace-basic');
 });
 
 test('active membership never falls back to browser preview records', () => {
