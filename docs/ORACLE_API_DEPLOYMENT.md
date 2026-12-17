@@ -1,6 +1,8 @@
-# Oracle API deployment preparation
+# Oracle API deployment and operations
 
-This file prepares a later deployment. The commands below have **not** been run on the VPS. No DNS, Nginx, Docker, database, or volume configuration was changed.
+The profile-only sign-in API release `workspace-hub-api:codex-profile-access-e0b90da` is running in production. Its container is healthy, publishes only `127.0.0.1:4000`, and reaches ZITADEL through the API-only `workspace-hub-api-egress` bridge. Both local and public `/health/ready` checks returned HTTP 200 after deployment. The discovery endpoint returned HTTP 200 from inside the API container.
+
+The database remains healthy on the existing internal network only. No database, volume, migration, Nginx, or other service was changed for this API rollout. Live browser sign-in and a production user's profile/authorization behavior have not yet been verified.
 
 ## Repository inspection
 
@@ -12,11 +14,11 @@ This file prepares a later deployment. The commands below have **not** been run 
 - Database: the API requires PostgreSQL. Existing deployment documentation identifies the dedicated Synexis database `synexis_workspace`, runtime role `synexis_app`, container `synexis-workspace-db`, private network `synexis-workspace-private`, and named volume `synexis_workspace_pg_data`. The deployment reuses that database service and volume; it does not create or recreate PostgreSQL.
 - OIDC callback/logout: API routes are implemented as `GET /auth/callback` and `POST /auth/logout`. The exact Redirect URI is `https://api.workspace.synexistech.co.zw/auth/callback`; Post Logout URI is `https://workspace.synexistech.co.zw/`.
 
-These database and network names come from the repository's deployment inventory and have not been verified against the live VPS in this task.
+The database container and its network isolation were checked on the live VPS. PostgreSQL remains attached only to `synexis-workspace-private`.
 
 ## Isolation and persistence
 
-The `workspace-hub` Compose project creates a separately named API container and joins the existing private Synexis network so it can reach its already dedicated database. The API has no public host binding, no local database port, no fixed container name, a read-only root filesystem, dropped Linux capabilities, no-new-privileges, and an init process.
+The `workspace-hub` Compose project creates a separately named API container and attaches it to two networks: the existing internal `synexis-workspace-private` network for PostgreSQL, and a dedicated `workspace-hub-api-egress` bridge used only by the API for outbound HTTPS to ZITADEL. PostgreSQL remains on its original internal network and is not attached to the egress bridge. The API's only host port is bound to `127.0.0.1:4000` for the existing Nginx proxy; it has no public host binding, no local database port, no fixed container name, a read-only root filesystem, dropped Linux capabilities, no-new-privileges, and an init process.
 
 The API itself is stateless. OIDC transactions and encrypted server-side sessions live in PostgreSQL, so persistent storage remains the existing PostgreSQL named volume `synexis_workspace_pg_data`. No new volume or database container is declared in the API Compose file; that avoids creating a duplicate database or affecting the already documented database service.
 
@@ -33,19 +35,17 @@ Create `/opt/workspace-hub/api.env` from `api/.env.example`, owned by root with 
 
 The frontend has one public setting, `VITE_API_BASE_URL=https://api.workspace.synexistech.co.zw`. Do not put client secrets, database credentials, encryption keys, or tokens in Vite variables.
 
-## Pre-deployment blockers to verify
+## Production checks still required
 
-1. Confirm `api.workspace.synexistech.co.zw` resolves to `129.151.191.134`. This task does not change DNS.
-2. Confirm a valid TLS certificate covers the API hostname and that ACME renewal remains available. No certificate was inspected or changed here.
-3. Inspect the VPS for a conflict on `127.0.0.1:4000`, the Compose project/container name, network/database reachability, disk space, and current container health before starting anything.
-4. Confirm the existing database container, network, database, role, and named volume match the repository inventory. Do not recreate the database or volume.
-5. Register the exact Redirect URI and Post Logout URI in the ZITADEL confidential Web application. Keep the client ID/secret on the server; determine the API audience from a verified access token before setting `OIDC_AUDIENCE`.
-6. Apply the additive identity/session migration only after testing it against a disposable PostgreSQL database and creating/verifying a backup. The migration has not been applied.
-7. Review and add a dedicated Nginx virtual host for `api.workspace.synexistech.co.zw` that forwards HTTPS traffic to `127.0.0.1:4000`, preserves ACME handling, and passes `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`. Do not edit or reload Nginx until its existing configuration has been inspected and a config test succeeds.
+1. Complete a live login with an existing verified ZITADEL identity, then verify callback handling and session restoration.
+2. Verify `/v1/me` returns that user's own profile when the identity has no organization membership.
+3. Verify that same session is denied company-data and administrative operations.
+4. Confirm intended production users have exact issuer-and-subject identity mappings before claiming that their existing records are linked. Do not link identities by email or provision memberships during sign-in. The production Oracle auth tables were previously found empty; Supabase records were not inspected.
+5. Keep an encrypted off-host copy of the existing database backup and protected OIDC encryption key.
 
-## Deployment commands for a later approved release
+## Commands for a subsequent API release
 
-First place a reviewed release checkout in `/opt/workspace-hub`, create and protect its server environment file, and complete the blockers above. Then validate and build the API Compose project:
+Keep `/opt/workspace-hub/api.env` root-owned with mode `600`. Use an immutable release tag and validate/build the API Compose project before updating only the API service:
 
 ```bash
 sudo docker compose -p workspace-hub \
@@ -57,7 +57,7 @@ sudo docker compose -p workspace-hub \
   -f /opt/workspace-hub/api/compose.api.yml build --pull api
 ```
 
-After explicit deployment approval and successful preflight, start only the API service (it relies on the existing database):
+Start only the API service (it relies on the existing database):
 
 ```bash
 sudo docker compose -p workspace-hub \
@@ -75,11 +75,11 @@ curl -fsS http://127.0.0.1:4000/health/ready
 curl -fsS https://api.workspace.synexistech.co.zw/health/ready
 ```
 
-Check the OIDC discovery document and JWKS after HTTPS routing is active, then test login, callback, session restore, logout, and tenant membership with a test account. A `running` container alone is not a successful deployment.
+After each update, verify container health, loopback-only port publishing, API-only egress network membership, PostgreSQL remaining on the internal network, public readiness, and ZITADEL discovery. A `running` container alone is not a successful deployment.
 
 ## Database migration, backup, and restore
 
-Migration file: `api/migrations/001_oidc_identity_tenant_foundation.sql`. It is additive and creates the `workspace_auth` identity/membership schema and encrypted OIDC session/transaction table. Do not apply until its PostgreSQL CI/disposable-database verification passes and the existing database configuration is checked. Apply it with the schema owner, never the application runtime role.
+Migration file: `api/migrations/001_oidc_identity_tenant_foundation.sql`. It is additive and creates the `workspace_auth` identity/membership schema and encrypted OIDC session/transaction table. This migration was applied to production before this API rollout after a disposable-database restore and verification; no migration was run during this rollout. Apply future migrations only after PostgreSQL CI/disposable-database verification and a checked backup, using the schema owner, never the application runtime role.
 
 After those checks and a verified backup, the schema-owner command would be:
 
@@ -112,7 +112,7 @@ sudo docker exec -i synexis-workspace-db \
   < /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump
 ```
 
-Do not remove, rename, or recreate `synexis_workspace_pg_data` as part of an application deployment. No backup or restore was performed in this task.
+Do not remove, rename, or recreate `synexis_workspace_pg_data` as part of an application deployment. No backup or restore was performed for this API rollout.
 
 ## Upgrade and rollback
 

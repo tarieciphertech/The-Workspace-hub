@@ -2,13 +2,13 @@
 
 ## Current integration boundary
 
-The static Vite frontend remains deployed through GitHub Pages. The Node API is a separate container that publishes only `127.0.0.1:4000` on the host. The supplied production API hostname is `api.workspace.synexistech.co.zw`; the repository does not define its public HTTPS proxy route. The backend callback is implemented at `GET /auth/callback`. Register this exact URI:
+The static Vite frontend is deployed through GitHub Pages. The Node API runs as a separate container, publishes only `127.0.0.1:4000` on the host, and has outbound HTTPS through the API-only `workspace-hub-api-egress` bridge. The public API hostname is `api.workspace.synexistech.co.zw`; its HTTPS readiness endpoint and ZITADEL discovery endpoint have been verified. The backend callback is implemented at `GET /auth/callback`. Register this exact URI:
 
 ```text
 https://api.workspace.synexistech.co.zw/auth/callback
 ```
 
-The public API origin must be supplied from the actual deployment before registering the exact URI in ZITADEL. Do not register the example hostname in `api/.env.example`.
+Do not register the example hostname in `api/.env.example`.
 
 The post-logout return route is the deployed frontend root:
 
@@ -35,7 +35,7 @@ The session encryption key must be generated once, kept server-side, and include
 
 ## ZITADEL application registration
 
-Use the already selected confidential **Web** application, Authorization Code flow, and PKCE S256. After the API has a real public HTTPS origin, register exactly:
+Use the confidential **Web** application, Authorization Code flow, and PKCE S256. Register exactly:
 
 - Redirect URI: `https://api.workspace.synexistech.co.zw/auth/callback`
 - Post Logout URI: `https://workspace.synexistech.co.zw/`
@@ -68,9 +68,9 @@ No OIDC secret, access token, refresh token, or encryption key belongs in a `VIT
 
 ## Database and deployment
 
-The additive `api/migrations/001_oidc_identity_tenant_foundation.sql` migration creates the encrypted short-lived OIDC transaction/session table and grants the runtime role only table CRUD in addition to its identity-resolution grants. It must be applied by the schema owner, after verifying the existing runtime role, to a reviewed test database before production. It does not modify or remove Supabase data or migrations.
+The additive `api/migrations/001_oidc_identity_tenant_foundation.sql` migration creates the encrypted short-lived OIDC transaction/session table and grants the runtime role only table CRUD in addition to its identity-resolution grants. It was applied to Oracle PostgreSQL before this API rollout after disposable-database verification. It does not modify or remove Supabase data or migrations.
 
-Apply the API migration with the schema owner in a disposable database first. Then configure a protected API environment file (mode `600`), validate Compose, build and start only the API service, and configure HTTPS routing for the API callback and `/auth/*` endpoints. The current repository contains no public API hostname or proxy route, so this change intentionally does not touch deployment, DNS, or Nginx.
+The profile-only API release is deployed and reachable over HTTPS. The API-only egress bridge provides ZITADEL discovery/token-exchange access while PostgreSQL remains on its original internal network. A live existing-user login, profile response, and restricted-route denial still need browser verification; mock-provider tests alone do not prove a production login.
 
 Production setup, after the API hostname has valid DNS/TLS and the proxy route is reviewed:
 
@@ -80,7 +80,7 @@ Production setup, after the API hostname has valid DNS/TLS and the proxy route i
 4. Configure the real API HTTPS origin to route `/auth/*` and `/v1/*` to the Node API while keeping port 4000 private.
 5. Set `OIDC_REDIRECT_URI=https://api.workspace.synexistech.co.zw/auth/callback` and `VITE_API_BASE_URL=https://api.workspace.synexistech.co.zw`.
 6. Register the exact callback and post-logout URIs above in the ZITADEL Web application.
-7. Deploy frontend and API changes only after the test suite passes and the API route is reachable over HTTPS.
+7. Deploy the frontend change only after validation passes; it must target the already reachable API origin.
 
 The existing Supabase authentication and data code remains present and unchanged as the active workspace data path. OIDC login should not be treated as a full application migration: business routes, membership provisioning, and a reviewed migration of Supabase-specific tables/RLS are still needed before Supabase can be retired.
 
@@ -94,4 +94,4 @@ npm test
 npm run build
 ```
 
-The OIDC tests mock ZITADEL endpoints and keys. They do not replace a live integration test against the registered production Web application. A live test is blocked until the public API origin and server-side Web client credentials are configured.
+The OIDC tests mock ZITADEL endpoints and keys. They do not replace a live integration test against the registered production Web application. The API and public origin are deployed, but the live existing-user sign-in and profile flow remains unverified.
