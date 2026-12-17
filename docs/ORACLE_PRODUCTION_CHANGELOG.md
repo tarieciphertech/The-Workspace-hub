@@ -1,5 +1,14 @@
 # Oracle production change record
 
+## 2026-12-17 — Admin authorization repair
+
+1. Confirmed the production invitation-list failure was a missing migration: `workspace_auth.admin_list_invitations` and the migration 002 role/invitation schema were absent; PostgreSQL returned SQLSTATE `42883`, which the previous API handler surfaced as HTTP 500.
+2. Before changes, backed up the current API `server.js`, migration 001 SQL, and database to `/opt/workspace-hub/backups/api-authz-before-76eb238/`. The custom-format database dump passed `pg_restore --list`; it is mode `0600`.
+3. Applied additive migration 002 as `synexis_bootstrap` after CI/disposable-PostgreSQL tests. The migration installed five static role definitions and protected admin functions. No production users, external identities, organizations, memberships, invitations, or administrator assignments were created. Migration 003 was not applied.
+4. Deployed `workspace-hub-api:codex-admin-authz-76eb238` by recreating only the API service. The database container and volume were not recreated. The runtime role can execute admin functions but cannot directly select invitation or audit tables.
+5. Verified local/public API readiness and ZITADEL discovery; unauthenticated invitation listing returns 401. The existing authenticated zero-membership session receives 403 for organization, finance, member-list, invitation-list, and audit requests, while `/v1/me` remains 200.
+6. Disposable-PostgreSQL tests verify that an authorized organization administrator can list invitations and that an unprovisioned identity, ordinary member, or admin from another organization is denied. Production currently has no identities, organizations, or memberships, so positive admin access was not tested live and no admin fixture was created.
+
 Date: 2026-12-14 (Africa/Harare)
 
 ## Completed changes

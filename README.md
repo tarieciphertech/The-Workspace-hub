@@ -67,12 +67,12 @@ Oracle is the selected hosting and database platform; Supabase is no longer the 
 1. Keep the current Oracle host and its existing services intact; do not rebuild the host.
 2. Deploy Synexis as a separately named service with its own environment file, network rules, domain/HTTPS configuration and logs.
 3. Use a dedicated PostgreSQL database and database role for Synexis, separate from all other applications and credentials.
-4. The profile-only identity API is deployed and an existing-user sign-in is verified. Organization data and administrative features remain unavailable until their production authorization is configured and verified.
-5. Apply only reviewed, additive Oracle PostgreSQL migrations through an approved production change process. Migration 001 provides the deployed identity/session foundation; migrations 002–003 in this branch define organization administration and business-resource schemas but are not part of this sign-in rollout. The legacy Supabase-specific `auth.users`, `auth.uid()`, policies, and RPC patterns must not be copied or applied to Oracle unchanged. This work does not finish migrating Supabase business data.
+4. The profile-only identity API is deployed and existing-user sign-in is verified. Organization data and administration require exact issuer/subject identities, active memberships, and database-enforced permissions.
+5. Apply only reviewed, additive Oracle PostgreSQL migrations through an approved production change process. Migrations 001–002 provide the deployed identity/session and guarded administration foundations; migration 003 defines business-resource schemas and is not deployed. The legacy Supabase-specific `auth.users`, `auth.uid()`, policies, and RPC patterns must not be copied or applied to Oracle unchanged. This work does not finish migrating Supabase business data.
 6. Configure encrypted/off-host backups and test a restore before production data is entered.
 7. Verify that existing services remain healthy and test with separate partner accounts before launch.
 
-The profile-only API is deployed at `https://api.workspace.synexistech.co.zw` and uses the existing ZITADEL Web-client configuration. The user profile is available without an organization membership; the API does not automatically provision or link users. Do not treat this as a completed Supabase business-data migration or as authorization for organization data and administrative functions.
+The API is deployed at `https://api.workspace.synexistech.co.zw` and uses the existing ZITADEL Web-client configuration. The user's profile is available without an organization membership; sign-in does not automatically provision or link identities. Invitation acceptance is a separate explicit flow that requires a matching invitation and verified email. No production organization memberships or administrator assignments have been created. Do not treat this as a completed Supabase business-data migration.
 
 See [`docs/ZITADEL_OIDC.md`](docs/ZITADEL_OIDC.md) for the callback architecture, exact post-logout URI, required environment variables, and deployment blockers.
 

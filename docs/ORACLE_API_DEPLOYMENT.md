@@ -1,8 +1,10 @@
 # Oracle API deployment and operations
 
-The profile-only sign-in API release `workspace-hub-api:codex-profile-unverified-email-a535efd` is running in production. Its container is healthy, publishes only `127.0.0.1:4000`, and reaches ZITADEL through the API-only `workspace-hub-api-egress` bridge. Both local and public `/health/ready` checks returned HTTP 200 after deployment. The discovery endpoint returned HTTP 200 from inside the API container. A fresh existing-user login displayed the user's name and email on My Profile; the email was explicitly marked as not asserted by ZITADEL.
+The API release `workspace-hub-api:codex-admin-authz-76eb238` is running in production. Its container is healthy, publishes only `127.0.0.1:4000`, and reaches ZITADEL through the API-only `workspace-hub-api-egress` bridge. Both local and public `/health/ready` checks returned HTTP 200 after deployment. The discovery endpoint returned HTTP 200 from inside the API container.
 
-The database remains healthy on the existing internal network only. No database, volume, migration, Nginx, or other service was changed for this API rollout. A live organization-data request returned 403 for the zero-membership session. An administrative invitation-list request returned 500 without data; administration must remain disabled until this endpoint returns a verified authorization denial and the required permission configuration is deployed.
+The database remains healthy on the existing internal network only; its container and volume were not recreated. Migration 002 was applied after a fresh verified backup at `/opt/workspace-hub/backups/api-authz-before-76eb238/synexis_workspace-before-76eb238.dump`. No user, identity, organization, membership, invitation, or administrator assignment was added. Migration 003 and business-resource schema were not applied.
+
+The invitation-list HTTP 500 was caused by missing migration 002 database functions (`admin_list_invitations` was absent; PostgreSQL SQLSTATE `42883`). After applying migration 002 and the API error mapping, unauthenticated access returned 401 and the live zero-membership session received 403 from organization and administrative endpoints. The authorized-admin success path passed disposable-PostgreSQL migration tests. Production has no existing administrator membership, so a live positive-admin test was not possible without creating records, which was intentionally avoided.
 
 ## Repository inspection
 
@@ -10,7 +12,7 @@ The database remains healthy on the existing internal network only. No database,
 - Backend: Node.js 22 Alpine image, Express 4, ES modules. Production start command is `node server.js` (`npm start` is an equivalent script).
 - Bind behavior: Express listens on `0.0.0.0:${PORT:-4000}` inside the container. Compose publishes only `127.0.0.1:4000:4000` on the VPS.
 - Health endpoints: `/health` checks the process; `/health/ready` checks PostgreSQL connectivity. Compose health-checks `/health/ready`.
-- Logging: the API emits JSON request logs containing method, path without query string, status, and duration. It does not log headers, codes, tokens, passwords, or bodies. Compose rotates JSON logs at 10 MiB and keeps five files.
+- Logging: the API emits JSON request logs containing method, path without query string, status, and duration. It does not log headers, OIDC codes, tokens, passwords, or bodies. The missing-admin-function diagnostic logs only the fixed event and SQLSTATE. Compose rotates JSON logs at 10 MiB and keeps five files.
 - Database: the API requires PostgreSQL. Existing deployment documentation identifies the dedicated Synexis database `synexis_workspace`, runtime role `synexis_app`, container `synexis-workspace-db`, private network `synexis-workspace-private`, and named volume `synexis_workspace_pg_data`. The deployment reuses that database service and volume; it does not create or recreate PostgreSQL.
 - OIDC callback/logout: API routes are implemented as `GET /auth/callback` and `POST /auth/logout`. The exact Redirect URI is `https://api.workspace.synexistech.co.zw/auth/callback`; Post Logout URI is `https://workspace.synexistech.co.zw/`.
 
@@ -35,13 +37,13 @@ Create `/opt/workspace-hub/api.env` from `api/.env.example`, owned by root with 
 
 The frontend has one public setting, `VITE_API_BASE_URL=https://api.workspace.synexistech.co.zw`. Do not put client secrets, database credentials, encryption keys, or tokens in Vite variables.
 
-## Production checks still required
+## Production verification and remaining limitations
 
-1. Complete a live login with an existing verified ZITADEL identity, then verify callback handling and session restoration.
-2. Verify `/v1/me` returns that user's own profile when the identity has no organization membership.
-3. Verify that same session is denied company-data and administrative operations.
-4. Confirm intended production users have exact issuer-and-subject identity mappings before claiming that their existing records are linked. Do not link identities by email or provision memberships during sign-in. The production Oracle auth tables were previously found empty; Supabase records were not inspected.
-5. Keep an encrypted off-host copy of the existing database backup and protected OIDC encryption key.
+- Existing-user sign-in, session restoration, `/v1/me`, and the profile-only state have been verified live.
+- The same zero-membership session receives 403 for organization reads, finance, member listing, invitation listing, and audit. Unauthenticated invitation listing returns 401.
+- Disposable PostgreSQL verified authorized administrator invitation listing and denials for unprovisioned users, ordinary members, and administrators from another organization.
+- Production has no identity, organization, or membership records. Do not create a test administrator; repeat the positive live check only after a separately approved administrator is provisioned.
+- Keep an encrypted off-host copy of the verified database backup and protected OIDC encryption key.
 
 ## Commands for a subsequent API release
 
@@ -79,14 +81,14 @@ After each update, verify container health, loopback-only port publishing, API-o
 
 ## Database migration, backup, and restore
 
-Migration file: `api/migrations/001_oidc_identity_tenant_foundation.sql`. It is additive and creates the `workspace_auth` identity/membership schema and encrypted OIDC session/transaction table. This migration was applied to production before this API rollout after a disposable-database restore and verification; no migration was run during this rollout. Apply future migrations only after PostgreSQL CI/disposable-database verification and a checked backup, using the schema owner, never the application runtime role.
+Migrations 001 and 002 are applied to production after disposable-database verification. Migration 002 adds role definitions, invitation/audit tables, and permission-checked administrative functions. It seeds role definitions only; no users, organizations, memberships, or administrator assignments were created. Migration 003, which adds business-resource tables and functions, remains unapplied. Apply future migrations only after PostgreSQL CI/disposable-database verification and a checked backup, using the schema owner, never the application runtime role.
 
-After those checks and a verified backup, the schema-owner command would be:
+The production schema-owner role is `synexis_bootstrap`; the application role is `synexis_app`. The applied migration command was:
 
 ```bash
 sudo docker exec -i synexis-workspace-db \
-  psql -U postgres -d synexis_workspace -v ON_ERROR_STOP=1 \
-  < /opt/workspace-hub/api/migrations/001_oidc_identity_tenant_foundation.sql
+  psql -U synexis_bootstrap -d synexis_workspace -v ON_ERROR_STOP=1 \
+  < /opt/workspace-hub/api/migrations/002_organization_administration.sql
 ```
 
 Create an encrypted/off-host database backup before migration and on a scheduled cadence. Example dump command, after confirming the container's database administrator account:
@@ -94,11 +96,13 @@ Create an encrypted/off-host database backup before migration and on a scheduled
 ```bash
 sudo install -d -o root -g root -m 700 /opt/workspace-hub/backups
 set -o pipefail
-sudo docker exec synexis-workspace-db pg_dump -U postgres -d synexis_workspace -Fc \
+sudo docker exec synexis-workspace-db pg_dump -U synexis_bootstrap -d synexis_workspace -Fc \
   | sudo tee "/opt/workspace-hub/backups/synexis_workspace-$(date -u +%Y%m%dT%H%M%SZ).dump" >/dev/null
-sudo chmod 600 /opt/workspace-hub/backups/synexis_workspace-*.dump
-sudo docker exec -i synexis-workspace-db pg_restore --list \
-  < /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump
+sudo chmod 600 /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump
+sudo docker cp /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump \
+  synexis-workspace-db:/tmp/restore-check.dump
+sudo docker exec synexis-workspace-db pg_restore --list /tmp/restore-check.dump >/dev/null
+sudo docker exec synexis-workspace-db rm -- /tmp/restore-check.dump
 ```
 
 Verify each dump with `pg_restore --list` and copy it to encrypted off-host storage. Back up the protected API environment and the OIDC session-encryption key separately under encryption; the database dump alone cannot restore active OIDC sessions without that key.
@@ -106,13 +110,13 @@ Verify each dump with `pg_restore --list` and copy it to encrypted off-host stor
 For a restore drill, create a separate temporary database (never restore over the live database), then verify its schema and sample queries:
 
 ```bash
-sudo docker exec synexis-workspace-db createdb -U postgres workspace_hub_restore_test
+sudo docker exec synexis-workspace-db createdb -U synexis_bootstrap workspace_hub_restore_test
 sudo docker exec -i synexis-workspace-db \
-  pg_restore -U postgres -d workspace_hub_restore_test --exit-on-error \
+  pg_restore -U synexis_bootstrap -d workspace_hub_restore_test --exit-on-error \
   < /opt/workspace-hub/backups/synexis_workspace-REPLACE_WITH_TIMESTAMP.dump
 ```
 
-Do not remove, rename, or recreate `synexis_workspace_pg_data` as part of an application deployment. No backup or restore was performed for this API rollout.
+Do not remove, rename, or recreate `synexis_workspace_pg_data` as part of an application deployment. No restore drill or encrypted off-host copy was performed for this rollout.
 
 ## Upgrade and rollback
 

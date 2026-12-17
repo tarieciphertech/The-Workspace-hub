@@ -17,7 +17,7 @@ This isolated API provides ZITADEL browser authentication, PostgreSQL-backed org
 - `PATCH /v1/organizations/:organizationId/resources/{projects|tasks|opportunities|finance}/:id` — updates a record using optimistic version checks; updates generate audit records.
 - `GET /v1/organizations/:organizationId/assignees` — returns active members' issuer-scoped subjects and display names after `members.read` authorization.
 
-There is no automatic account or membership provisioning. A valid ZITADEL identity without an explicit local membership can access only its own verified session profile. Organization data and administrative operations continue to require active membership and database-enforced permissions.
+Sign-in does not automatically provision or link accounts or memberships. A valid ZITADEL identity without an explicit local membership can access only its own session profile. Invitation acceptance is separate and requires an existing matching invitation, the same trusted issuer, and a verified email; it provisions the invited identity and membership only after that explicit acceptance. Organization data and administrative operations require active membership and database-enforced permissions.
 
 ## OIDC verifier and verified profile claims
 
@@ -37,7 +37,7 @@ The confidential Web client ID/secret, callback URI, frontend origin, post-logou
 
 ## Database migration boundary
 
-`migrations/001_oidc_identity_tenant_foundation.sql` creates the separate `workspace_auth` identity, organization, and membership foundation. `migrations/002_organization_administration.sql` adds role definitions and administrator-checked member/invitation/audit functions. `migrations/003_business_operations.sql` adds tenant-scoped projects, milestones, tasks, comments, opportunities, and finance entries with row-level security, verified member assignment checks, optimistic versions, and actor-attributed audit triggers. Each migration is additive, expects a reviewed schema-owner role, and must never be applied using `synexis_app`. Migration and integration SQL tests are intended for disposable PostgreSQL only.
+`migrations/001_oidc_identity_tenant_foundation.sql` creates the separate `workspace_auth` identity, organization, and membership foundation. `migrations/002_organization_administration.sql` adds static role definitions and administrator-checked member/invitation/audit functions; it is deployed to production without any user, organization, membership, invitation, or administrator assignments. `migrations/003_business_operations.sql` adds tenant-scoped projects, milestones, tasks, comments, opportunities, and finance entries with row-level security, verified member assignment checks, optimistic versions, and actor-attributed audit triggers; it is not deployed. Each migration is additive, expects a reviewed schema-owner role, and must never be applied using `synexis_app`. Migration and integration SQL tests are intended for disposable PostgreSQL only.
 
 The seeded roles include `organization_admin`, `manager`, `finance_manager`, `finance_viewer`, and `member`. The current main revision wires list/create/update flows for projects, tasks, opportunities, and finance into the ZITADEL session-backed frontend. It does not yet implement project milestones/comments screens, full edit/archive workflows, finance budgets/invoices/reporting, dashboard summaries, management settings, QA, decisions, approvals, notifications, or email delivery. Those remain incomplete and must not be treated as deployed capabilities.
 

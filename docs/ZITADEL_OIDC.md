@@ -70,9 +70,11 @@ No OIDC secret, access token, refresh token, or encryption key belongs in a `VIT
 
 ## Database and deployment
 
-The additive `api/migrations/001_oidc_identity_tenant_foundation.sql` migration creates the encrypted short-lived OIDC transaction/session table and grants the runtime role only table CRUD in addition to its identity-resolution grants. It was applied to Oracle PostgreSQL before this API rollout after disposable-database verification. It does not modify or remove Supabase data or migrations.
+Migrations 001 and 002 are applied to Oracle PostgreSQL after disposable-database verification. Migration 001 creates the encrypted OIDC transaction/session table and identity foundation. Migration 002 adds role definitions and permission-checked member, invitation, and audit functions. It seeds static role definitions only; it did not create users, organizations, memberships, invitations, or administrator assignments. Migration 003 and business-resource data remain undeployed.
 
-The profile-only API release is deployed and reachable over HTTPS. The API-only egress bridge provides ZITADEL discovery/token-exchange access while PostgreSQL remains on its original internal network. A fresh existing-user login was verified in production: the profile displays the name and email from subject-matched UserInfo, with email verification accurately shown as unasserted. A zero-membership organization request returned 403. The admin invitation-list endpoint returned 500 without data, so administrative functions must remain unavailable pending follow-up.
+The API is deployed and reachable over HTTPS. The API-only egress bridge provides ZITADEL discovery/token-exchange access while PostgreSQL remains on its original internal network. A fresh existing-user login was verified in production: the profile displays name and email from subject-matched UserInfo, with email verification accurately shown as unasserted. An unauthenticated invitation-list request returned 401; the authenticated zero-membership session received 403 for organization, finance, member-list, invitation-list, and audit requests.
+
+The previous invitation-list HTTP 500 was caused by the missing `admin_list_invitations` PostgreSQL function (SQLSTATE `42883`) because migration 002 had not been applied. The API now returns a sanitized 503 for a missing database function rather than misreporting it as an authorization denial. Authorized administrator access and denials for ordinary/unprovisioned identities passed disposable-PostgreSQL tests. Production currently has no identity, organization, or membership records, so no live administrator exists for a positive 200 test; none was created.
 
 Production setup, after the API hostname has valid DNS/TLS and the proxy route is reviewed:
 
@@ -96,4 +98,4 @@ npm test
 npm run build
 ```
 
-The OIDC tests mock ZITADEL endpoints and keys; the production login was also verified with an existing Synexis account. CI passed the API tests, frontend build, and disposable-PostgreSQL migration checks. Local frontend tests (15/15), API tests (58/58), and `npm run build` passed.
+The OIDC tests mock ZITADEL endpoints and keys; the production login and profile-only authorization behavior were also verified with an existing Synexis account. CI passed the API tests, frontend build, and disposable-PostgreSQL migration checks. Local frontend tests (15/15), API tests (62/62), and `npm run build` passed.
