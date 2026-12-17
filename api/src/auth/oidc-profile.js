@@ -20,12 +20,17 @@ export function mergeOidcProfiles(idTokenClaims, userInfoClaims) {
   const userInfoProfile = extractOidcProfile(userInfoClaims);
 
   const displayName = userInfoProfile.displayName || idTokenProfile.displayName;
-  const verifiedProfile = userInfoProfile.emailVerified ? userInfoProfile :
-    idTokenProfile.emailVerified ? idTokenProfile : null;
+  const emailProfile = userInfoProfile.email ? userInfoProfile : idTokenProfile;
+  const emailVerified = userInfoProfile.email
+    ? userInfoProfile.emailVerified ||
+      (typeof userInfoClaims?.email_verified !== 'boolean' &&
+        userInfoProfile.email === idTokenProfile.email &&
+        idTokenProfile.emailVerified)
+    : idTokenProfile.emailVerified;
 
   return {
     displayName,
-    email: verifiedProfile?.email || null,
-    emailVerified: Boolean(verifiedProfile?.email)
+    email: emailProfile.email,
+    emailVerified: Boolean(emailProfile.email && emailVerified)
   };
 }

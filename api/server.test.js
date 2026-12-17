@@ -212,6 +212,22 @@ test('returns the verified profile to an authenticated identity without a member
   });
 });
 
+test('returns an unverified profile email while preserving its verification status', async (t) => {
+  const pool = { async query() { return { rows: [] }; } };
+  const requireIdentity = (req, res, next) => testIdentity(req, res, () => {
+    req.identity = { ...req.identity, email: 'user@example.test', emailVerified: false };
+    next();
+  });
+  const baseUrl = await startApp(t, pool, requireIdentity);
+  const response = await fetch(`${baseUrl}/v1/me`, { headers: { authorization: 'Bearer test-token' } });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).profile, {
+    displayName: 'Verified User',
+    email: 'user@example.test',
+    emailVerified: false
+  });
+});
+
 test('profile-only access does not authorize organization data or administration', async (t) => {
   const statements = [];
   const client = {

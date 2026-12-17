@@ -70,7 +70,7 @@ export function createRequireIdentity(configuration, options = {}) {
               issuer,
               subject: sessionIdentity.subject,
               displayName: typeof sessionIdentity.displayName === 'string' ? sessionIdentity.displayName : null,
-              email: sessionIdentity.emailVerified === true && typeof sessionIdentity.email === 'string' ? sessionIdentity.email : null,
+              email: typeof sessionIdentity.email === 'string' ? sessionIdentity.email : null,
               emailVerified: sessionIdentity.emailVerified === true
             });
             return next();
@@ -103,7 +103,7 @@ export function createRequireIdentity(configuration, options = {}) {
         issuer,
         subject: payload.sub,
         displayName: profile.displayName,
-        email: profile.emailVerified ? profile.email : null,
+        email: profile.email,
         emailVerified: profile.emailVerified
       });
       return next();

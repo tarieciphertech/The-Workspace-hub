@@ -61,6 +61,11 @@ test('exposes an email for invitation checks only when the signed token marks it
   assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', displayName: null, email: 'owner@example.test', emailVerified: true });
 });
 
+test('preserves an unverified email claim without marking it verified', async () => {
+  const result = await invoke(await makeToken({ claims: { email: 'Owner@Example.test', email_verified: false } }));
+  assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', displayName: null, email: 'owner@example.test', emailVerified: false });
+});
+
 test('maps standard name parts and verified email from a signed token', async () => {
   const result = await invoke(await makeToken({
     claims: {

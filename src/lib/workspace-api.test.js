@@ -46,6 +46,24 @@ test('an identity without a provisioned membership gets profile-only access', as
   });
 });
 
+test('preserves an unverified email claim for the profile UI', async () => {
+  const api = createWorkspaceApi('https://api.example.test', async () => ({
+    status: 200,
+    ok: true,
+    async json() {
+      return {
+        profile: { displayName: 'Verified User', email: 'user@example.test', emailVerified: false },
+        memberships: []
+      };
+    }
+  }));
+  assert.deepEqual(await api.getAccess(), {
+    status: 'basic',
+    profile: { displayName: 'Verified User', email: 'user@example.test', emailVerified: false },
+    memberships: []
+  });
+});
+
 test('unauthenticated sessions remain signed out', async () => {
   const api = createWorkspaceApi('https://api.example.test', async () => ({ status: 401, ok: false }));
   assert.deepEqual(await api.getAccess(), { status: 'unauthenticated' });

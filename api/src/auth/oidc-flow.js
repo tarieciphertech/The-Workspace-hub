@@ -238,7 +238,7 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
         issuer: value.issuer,
         subject: value.subject,
         displayName: value.displayName,
-        email: value.emailVerified === true ? value.email : null,
+        email: typeof value.email === 'string' ? value.email : null,
         emailVerified: value.emailVerified === true
       },
       expiresAt: new Date(value.expiresAt).toISOString()
@@ -258,7 +258,7 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       issuer: sessionValue.issuer,
       subject: sessionValue.subject,
       displayName: typeof sessionValue.displayName === 'string' ? sessionValue.displayName : null,
-      email: sessionValue.emailVerified === true ? sessionValue.email : null,
+      email: typeof sessionValue.email === 'string' ? sessionValue.email : null,
       emailVerified: sessionValue.emailVerified === true
     };
   }

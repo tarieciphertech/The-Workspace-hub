@@ -34,13 +34,21 @@ test('maps standard name parts and normalizes verified email claims', () => {
   });
 });
 
-test('only exposes an email verified by the same claim source', () => {
+test('preserves the email claim while keeping verification tied to its source', () => {
   assert.deepEqual(mergeOidcProfiles(
     { email: 'id@example.test', email_verified: true },
     { email: 'userinfo@example.test', email_verified: false }
   ), {
     displayName: null,
-    email: 'id@example.test',
+    email: 'userinfo@example.test',
+    emailVerified: false
+  });
+  assert.deepEqual(mergeOidcProfiles(
+    { email: 'same@example.test', email_verified: true },
+    { email: 'same@example.test' }
+  ), {
+    displayName: null,
+    email: 'same@example.test',
     emailVerified: true
   });
   assert.deepEqual(extractOidcProfile({

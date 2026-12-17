@@ -169,7 +169,7 @@ export function createApp({ pool, requireIdentity, oidcFlow = null }) {
         identity: { issuer: req.identity.issuer, subject: req.identity.subject },
         profile: {
           displayName: req.identity.displayName || null,
-          email: req.identity.emailVerified === true ? req.identity.email : null,
+          email: typeof req.identity.email === 'string' ? req.identity.email : null,
           emailVerified: req.identity.emailVerified === true
         },
         memberships

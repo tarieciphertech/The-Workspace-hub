@@ -164,7 +164,7 @@ test('authorization code flow uses discovery, state, nonce and S256 PKCE, then r
 });
 
 
-test('does not expose an email for a userinfo subject mismatch or unverified email', async () => {
+test('rejects a userinfo subject mismatch and preserves an unverified email as unverified', async () => {
   for (const userInfo of [
     { sub: 'different-user', email: 'cipher@synexistech.co.zw', email_verified: true },
     { sub: 'oidc-user-42', email: 'cipher@synexistech.co.zw', email_verified: false }
@@ -183,8 +183,14 @@ test('does not expose an email for a userinfo subject mismatch or unverified ema
       assert.equal(result.code, 401);
       assert.deepEqual(sessionResponse.body, { authenticated: false });
     } else {
-      assert.equal(sessionResponse.body.user.email, null);
+      assert.equal(sessionResponse.body.user.email, 'cipher@synexistech.co.zw');
       assert.equal(sessionResponse.body.user.emailVerified, false);
+      const sessionIdentity = await flow.resolveCookieIdentity({
+        headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` },
+        get(name) { return { Origin: appOrigin, 'X-Workspace-Request': '1' }[name]; }
+      });
+      assert.equal(sessionIdentity.email, 'cipher@synexistech.co.zw');
+      assert.equal(sessionIdentity.emailVerified, false);
     }
   }
 });

@@ -137,7 +137,7 @@ export default function App() {
     const profile = zitadelAccess.profile || zitadelSession.user || {}
     setUserProfile({
       full_name: profile.displayName || profile.email || 'Synexis user',
-      email: profile.emailVerified === true ? profile.email : null,
+      email: typeof profile.email === 'string' ? profile.email : null,
       role: membership?.role || 'user'
     })
     if (!membership) {
@@ -427,8 +427,8 @@ export default function App() {
 
 function PageHeader({ eyebrow, title, subtitle, action }) { return <div className="page-header"><div><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><p className="muted">{subtitle}</p></div>{action}</div> }
 function ProfilePage({ profile, memberships }) {
-  const hasVerifiedEmail = profile?.emailVerified === true && typeof profile.email === 'string'
-  return <><PageHeader eyebrow="YOUR ACCOUNT" title="My profile" subtitle="Your profile is based on the verified Synexis identity used for this session."/><section className="panel"><div className="profile-details"><div><span>Display name</span><strong>{profile?.displayName || 'Not provided'}</strong></div><div><span>Verified email</span><strong>{hasVerifiedEmail ? profile.email : 'Not provided by your identity provider'}</strong></div><div><span>Active organization memberships</span><strong>{memberships.length}</strong></div></div>{memberships.length === 0 && <div className="profile-access-note"><ShieldCheck size={17}/><span>You can use your profile while organization access is configured. Company records and administrative functions remain unavailable without an active membership and permission.</span></div>}</section></>
+  const hasEmail = typeof profile?.email === 'string'
+  return <><PageHeader eyebrow="YOUR ACCOUNT" title="My profile" subtitle="Your profile is based on the verified Synexis identity used for this session."/><section className="panel"><div className="profile-details"><div><span>Display name</span><strong>{profile?.displayName || 'Not provided'}</strong></div><div><span>Email</span><strong>{hasEmail ? profile.email : 'Not provided by your identity provider'}</strong></div><div><span>Email verification</span><strong>{!hasEmail ? 'Not provided by your identity provider' : profile.emailVerified === true ? 'Verified by ZITADEL' : 'Not asserted by ZITADEL'}</strong></div><div><span>Active organization memberships</span><strong>{memberships.length}</strong></div></div>{memberships.length === 0 && <div className="profile-access-note"><ShieldCheck size={17}/><span>You can use your profile while organization access is configured. Company records and administrative functions remain unavailable without an active membership and permission.</span></div>}</section></>
 }
 function Overview({ tasks, activeTasks, overdue, openLeads, followUps, projects, openDefects, decisions, onCreate, onNavigate, onTaskStatus, showLegacyModules }) {
   const recent = activeTasks.slice(0, 4)
