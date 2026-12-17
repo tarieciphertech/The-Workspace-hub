@@ -4,7 +4,7 @@
 
 - Production site: `https://workspace.synexistech.co.zw/` (GitHub Pages).
 - `.github/workflows/deploy-pages.yml` deploys changes pushed to `main`.
-- The profile-only frontend changes are not yet published. Push them to `main` after API validation; verify the Pages deployment workflow and live bundle afterward.
+- The profile-only frontend changes are published from `main`; the Pages deployment workflow succeeded, and the live bundle includes the profile UI while excluding the obsolete identity-provisioning blocker.
 
 ## Oracle API and database
 
@@ -27,9 +27,9 @@
 
 ## Validation and remaining work
 
-- Previously run locally: frontend tests 13/13, API/OIDC tests 50/50, and `npm run build` passed.
+- Previously run locally: frontend tests 14/14, API/OIDC tests 50/50, and `npm run build` passed. GitHub validation and Pages deployment succeeded for the latest frontend commit; CI applied and verified all three migrations in disposable PostgreSQL and passed API authentication/tenant-isolation tests.
 - Docker-backed migration SQL tests were unavailable locally. The additive identity/session migration had previously been tested against a restored disposable PostgreSQL copy and applied to production; no migration ran during this API deployment.
-- The API deployment and egress isolation are verified. Next, push the reviewed `main` changes, let GitHub validation and Pages deployment finish, then use an existing verified account to test login, profile access, and authorization boundaries.
+- The API deployment, egress isolation, and frontend bundle are verified. A live existing-user login, profile response, and authenticated denial of restricted operations remain to be tested; the current browser is waiting at the ZITADEL login-name prompt.
 - The existing database backup remains on the VPS; an encrypted off-host copy is still needed for disaster recovery.
 
 See [Oracle API deployment and operations](ORACLE_API_DEPLOYMENT.md) for deployment checks and rollback instructions.
