@@ -198,13 +198,12 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       }
     }
     const profile = mergeOidcProfiles(payload, userInfoClaims);
-    if (!profile.displayName || !profile.emailVerified) {
-      console.warn(JSON.stringify({
-        event: 'oidc_profile_claims_incomplete',
-        idToken: profileClaimPresence(payload),
-        userInfo: profileClaimPresence(userInfoClaims)
-      }));
-    }
+    console.log(JSON.stringify({
+      event: 'oidc_profile_claim_presence',
+      idToken: profileClaimPresence(payload),
+      userInfo: profileClaimPresence(userInfoClaims),
+      resolved: { displayName: Boolean(profile.displayName), emailVerified: profile.emailVerified }
+    }));
 
     const sessionId = randomSecret();
     const tokenExpiresAt = now() + token.expires_in * 1000;
