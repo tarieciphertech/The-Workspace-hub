@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { mergeOidcProfiles } from './oidc-profile.js';
 
 const COOKIE_SESSION = '__Host-workspace-session';
 const COOKIE_TRANSACTION = '__Host-workspace-oidc-txn';
@@ -61,6 +62,16 @@ async function fetchJson(fetchImpl, url, options) {
   const response = await fetchImpl(url, { ...options, signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error(`OIDC endpoint returned ${response.status}`);
   return response.json();
+}
+
+function profileClaimPresence(claims) {
+  const presence = {};
+  for (const name of ['name', 'given_name', 'family_name', 'email']) {
+    presence[name] = typeof claims?.[name] === 'string' && claims[name].trim().length > 0;
+  }
+  presence.email_verified = claims?.email_verified === true;
+  presence.email_verified_type = typeof claims?.email_verified;
+  return presence;
 }
 
 export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => Date.now(), keySet }) {
@@ -173,11 +184,7 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       return res.status(401).json({ error: 'invalid_oidc_identity' });
     }
 
-    let profile = {
-      name: typeof payload.name === 'string' ? payload.name : null,
-      email: typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : null,
-      emailVerified: payload.email_verified === true
-    };
+    let userInfoClaims = null;
     if (provider.userinfo_endpoint) {
       try {
         const userInfo = await fetchJson(fetchImpl, provider.userinfo_endpoint, {
@@ -185,17 +192,19 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
           redirect: 'error'
         });
         if (userInfo.sub !== payload.sub) return res.status(401).json({ error: 'invalid_oidc_userinfo_subject' });
-        profile = {
-          name: typeof userInfo.name === 'string' ? userInfo.name : profile.name,
-          email: typeof userInfo.email === 'string' ? userInfo.email.trim().toLowerCase() : profile.email,
-          emailVerified: userInfo.email_verified === true || profile.emailVerified
-        };
+        userInfoClaims = userInfo;
       } catch {
-        // A verified ID token still establishes identity. Without verified
-        // profile data the session cannot accept an email-bound invitation.
+        console.warn(JSON.stringify({ event: 'oidc_userinfo_unavailable' }));
       }
     }
-    if (!profile.emailVerified) profile.email = null;
+    const profile = mergeOidcProfiles(payload, userInfoClaims);
+    if (!profile.displayName || !profile.emailVerified) {
+      console.warn(JSON.stringify({
+        event: 'oidc_profile_claims_incomplete',
+        idToken: profileClaimPresence(payload),
+        userInfo: profileClaimPresence(userInfoClaims)
+      }));
+    }
 
     const sessionId = randomSecret();
     const tokenExpiresAt = now() + token.expires_in * 1000;
@@ -205,7 +214,7 @@ export function createOidcFlow({ config, store, fetchImpl = fetch, now = () => D
       subject: payload.sub,
       expiresAt,
       idToken: token.id_token,
-      displayName: profile.name,
+      displayName: profile.displayName,
       email: profile.email,
       emailVerified: profile.emailVerified
     }, expiresAt);

@@ -31,6 +31,8 @@ When `VITE_API_BASE_URL` is configured, the frontend uses ZITADEL as its sole si
 - `GET /auth/session` restores the session without exposing tokens. `POST /auth/logout` requires the exact configured frontend Origin and a custom request header, deletes the local session, and returns a ZITADEL end-session URL with the registered post-logout URI and ID-token hint.
 - Tenant IDs, roles, and memberships continue to come from the backend identity/membership database. Browser API requests can authenticate with the opaque session cookie (bound to the configured Origin and custom request header); server-to-server API requests can use bearer access tokens, which are still signature/issuer/audience/expiry verified against JWKS. No values from browser state or token profile claims are used for authorization.
 
+The authorization request asks for `openid profile email` plus the configured ZITADEL project audience scope. The API maps `name` from the verified ID token or subject-matched UserInfo response, falling back only to the same source's `given_name` and `family_name`. It exposes an email only when that same source has `email_verified: true`; missing or unverified claims remain empty. No identity fields are inferred from `sub` or used for account linking. When a profile is incomplete, API diagnostics record only whether standard claim fields were present and their verification-claim type, never their values or tokens.
+
 The session encryption key must be generated once, kept server-side, and included in the protected backup set. Losing it invalidates stored OIDC sessions; it does not invalidate the ZITADEL client or the user identities.
 
 ## ZITADEL application registration

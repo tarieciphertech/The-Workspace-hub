@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { extractOidcProfile } from './oidc-profile.js';
 
 export const ALLOWED_SIGNING_ALGORITHMS = Object.freeze(['RS256', 'ES256']);
 
@@ -97,12 +98,13 @@ export function createRequireIdentity(configuration, options = {}) {
         return res.status(401).json({ error: 'invalid_identity' });
       }
 
+      const profile = extractOidcProfile(payload);
       req.identity = Object.freeze({
         issuer,
         subject: payload.sub,
-        displayName: typeof payload.name === 'string' ? payload.name : null,
-        email: payload.email_verified === true && typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : null,
-        emailVerified: payload.email_verified === true
+        displayName: profile.displayName,
+        email: profile.emailVerified ? profile.email : null,
+        emailVerified: profile.emailVerified
       });
       return next();
     } catch {

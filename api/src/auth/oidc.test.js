@@ -61,6 +61,24 @@ test('exposes an email for invitation checks only when the signed token marks it
   assert.deepEqual(result.req.identity, { issuer, subject: 'user-123', displayName: null, email: 'owner@example.test', emailVerified: true });
 });
 
+test('maps standard name parts and verified email from a signed token', async () => {
+  const result = await invoke(await makeToken({
+    claims: {
+      given_name: 'Ada',
+      family_name: 'Lovelace',
+      email: 'Ada@Example.test',
+      email_verified: true
+    }
+  }));
+  assert.deepEqual(result.req.identity, {
+    issuer,
+    subject: 'user-123',
+    displayName: 'Ada Lovelace',
+    email: 'ada@example.test',
+    emailVerified: true
+  });
+});
+
 test('accepts the configured project audience when it is one entry in the JWT aud array', async () => {
   const result = await invoke(await makeToken({ tokenAudience: ['another-client', audience] }));
   assert.equal(result.response.code, 200);

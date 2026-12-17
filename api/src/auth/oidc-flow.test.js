@@ -50,8 +50,8 @@ function readCookie(header, cookieName) {
   return value?.match(/^[^=]+=([^;]*)/)?.[1];
 }
 
-async function idToken({ nonce, tokenIssuer = issuer, audience = clientId, authorizedParty, expiresAt = Math.floor(Date.now() / 1000) + 600, key = privateKey } = {}) {
-  return new SignJWT({ nonce, name: 'Test User', ...(authorizedParty ? { azp: authorizedParty } : {}) }).setProtectedHeader({ alg: 'RS256', kid: 'flow-test-key' })
+async function idToken({ nonce, tokenIssuer = issuer, audience = clientId, authorizedParty, expiresAt = Math.floor(Date.now() / 1000) + 600, key = privateKey, claims = { name: 'Test User' } } = {}) {
+  return new SignJWT({ ...claims, nonce, ...(authorizedParty ? { azp: authorizedParty } : {}) }).setProtectedHeader({ alg: 'RS256', kid: 'flow-test-key' })
     .setIssuer(tokenIssuer).setAudience(audience).setSubject('oidc-user-42')
     .setIssuedAt().setExpirationTime(expiresAt).sign(key);
 }
@@ -187,6 +187,55 @@ test('does not expose an email for a userinfo subject mismatch or unverified ema
       assert.equal(sessionResponse.body.user.emailVerified, false);
     }
   }
+});
+
+test('maps given and family names and accepts email only when the matching source verifies it', async () => {
+  const store = makeStore(Date.now);
+  const mock = fakeFetch({
+    tokenOptions: { claims: { given_name: 'ID Given', family_name: 'ID Family', email: 'unverified@example.com', email_verified: false } },
+    userInfo: {
+      sub: 'oidc-user-42',
+      given_name: 'Profile Given',
+      family_name: 'Profile Family',
+      email: 'Verified.User@example.com',
+      email_verified: true
+    }
+  });
+  const flow = createOidcFlow({ config: config(), store, fetchImpl: mock.fetch, keySet });
+  const { txnCookie, transactionId } = await initiate(flow);
+  const transaction = await store.get('transaction', transactionId);
+  mock.setNonce(transaction.nonce);
+  const result = await callback(flow, txnCookie, transaction.state);
+  const sessionCookie = decodeURIComponent(readCookie(result.headers['set-cookie'], '__Host-workspace-session'));
+  const sessionResponse = response();
+  await flow.session({ headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` } }, sessionResponse);
+  assert.deepEqual(sessionResponse.body.user, {
+    issuer,
+    subject: 'oidc-user-42',
+    displayName: 'Profile Given Profile Family',
+    email: 'verified.user@example.com',
+    emailVerified: true
+  });
+});
+
+test('keeps missing profile claims empty instead of inventing identity fields', async () => {
+  const store = makeStore(Date.now);
+  const mock = fakeFetch({ tokenOptions: { claims: {} }, userInfo: { sub: 'oidc-user-42' } });
+  const flow = createOidcFlow({ config: config(), store, fetchImpl: mock.fetch, keySet });
+  const { txnCookie, transactionId } = await initiate(flow);
+  const transaction = await store.get('transaction', transactionId);
+  mock.setNonce(transaction.nonce);
+  const result = await callback(flow, txnCookie, transaction.state);
+  const sessionCookie = decodeURIComponent(readCookie(result.headers['set-cookie'], '__Host-workspace-session'));
+  const sessionResponse = response();
+  await flow.session({ headers: { cookie: `__Host-workspace-session=${encodeURIComponent(sessionCookie)}` } }, sessionResponse);
+  assert.deepEqual(sessionResponse.body.user, {
+    issuer,
+    subject: 'oidc-user-42',
+    displayName: null,
+    email: null,
+    emailVerified: false
+  });
 });
 
 test('rejects missing or mismatched state and consumes the transaction', async () => {
